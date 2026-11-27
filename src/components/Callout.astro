@@ -1,0 +1,22 @@
+---
+interface Props {
+  tipo: "dica" | "atencao" | "nunca";
+}
+const { tipo } = Astro.props;
+const rotulos = { dica: "💡 Dica", atencao: "⚠️ Atenção", nunca: "⛔ Nunca faça isso" } as const;
+---
+
+<aside class={`callout callout-${tipo}`} role="note">
+  <p class="callout-titulo">{rotulos[tipo]}</p>
+  <div class="callout-corpo"><slot /></div>
+</aside>
+
+<style>
+  .callout { --cor: var(--accent); margin: 1.5rem 0; padding: 0.9rem 1.1rem; border: 1px solid var(--border); border-left: 4px solid var(--cor); border-radius: 10px; background: var(--surface); }
+  .callout-dica { --cor: var(--ok); }
+  .callout-atencao { --cor: var(--warn); }
+  .callout-nunca { --cor: var(--danger); }
+  .callout-titulo { margin: 0 0 0.35rem; font-weight: 700; color: var(--cor); }
+  .callout-corpo :global(> :first-child) { margin-top: 0; }
+  .callout-corpo :global(> :last-child) { margin-bottom: 0; }
+</style>

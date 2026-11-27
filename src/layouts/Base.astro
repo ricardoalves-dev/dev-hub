@@ -74,6 +74,44 @@ const tituloCompleto = titulo === "Dev Hub" ? titulo : `${titulo} · Dev Hub`;
         });
       })();
     </script>
+    <script is:inline>
+      (function () {
+        function copiar(texto) {
+          if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(texto);
+          return new Promise(function (ok, erro) {
+            try {
+              var ta = document.createElement("textarea");
+              ta.value = texto; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+              document.body.appendChild(ta); ta.select();
+              var feito = document.execCommand("copy");
+              document.body.removeChild(ta);
+              if (feito) ok(); else erro(new Error("copy"));
+            } catch (e) { erro(e); }
+          });
+        }
+        document.querySelectorAll("main pre").forEach(function (pre) {
+          var wrap = document.createElement("div");
+          wrap.className = "copiar-wrap";
+          pre.parentNode.insertBefore(wrap, pre);
+          wrap.appendChild(pre);
+          var b = document.createElement("button");
+          b.type = "button"; b.className = "copiar-btn"; b.textContent = "Copiar";
+          b.setAttribute("aria-label", "Copiar código");
+          var t;
+          b.addEventListener("click", function () {
+            var texto = pre.innerText.replace(/\n$/, "");
+            var p;
+            try { p = copiar(texto); } catch (e) { p = Promise.reject(e); }
+            p.then(function () { b.textContent = "Copiado!"; }, function () { b.textContent = "Falhou"; })
+              .then(function () {
+                clearTimeout(t);
+                t = setTimeout(function () { b.textContent = "Copiar"; }, 2000);
+              });
+          });
+          wrap.appendChild(b);
+        });
+      })();
+    </script>
   </body>
 </html>
 
@@ -101,5 +139,10 @@ const tituloCompleto = titulo === "Dev Hub" ? titulo : `${titulo} · Dev Hub`;
   }
   .main { padding-block: 3rem 5rem; min-height: 70vh; }
   .site-footer { border-top: 1px solid var(--border); padding-block: 2rem; color: var(--text-muted); font-size: 0.9rem; }
+  :global(.copiar-wrap) { position: relative; }
+  :global(.copiar-wrap pre) { padding-right: 5rem; }
+  :global(.copiar-btn) { position: absolute; top: 0.4rem; right: 0.4rem; font: inherit; font-size: 0.75rem; font-weight: 600; padding: 0.25rem 0.6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; opacity: 0.85; }
+  :global(.copiar-btn:hover), :global(.copiar-btn:focus-visible) { opacity: 1; border-color: var(--accent); }
+  :global(.copiar-btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 480px) { nav { gap: 0.9rem; } }
 </style>

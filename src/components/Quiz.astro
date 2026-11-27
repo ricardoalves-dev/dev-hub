@@ -1,0 +1,196 @@
+---
+import { validarPerguntas, type Pergunta } from "../lib/quiz";
+
+interface Props {
+  id: string;
+  perguntas: Pergunta[];
+}
+const { id, perguntas } = Astro.props;
+
+const erros = validarPerguntas(perguntas);
+if (erros.length > 0) {
+  throw new Error(`Quiz "${id}" inválido:\n- ${erros.join("\n- ")}`);
+}
+// "<" escapado para o JSON não fechar a tag <script> por acidente.
+const json = JSON.stringify(perguntas).replace(/</g, "\\u003c");
+---
+
+<section class="quiz" data-quiz-id={id} aria-label="Quiz">
+  <h3 class="quiz-titulo">🧠 Quiz</h3>
+  <p class="quiz-melhor" data-melhor hidden></p>
+  <script type="application/json" class="quiz-dados" set:html={json} />
+  <form class="quiz-form" novalidate>
+    {
+      perguntas.map((q, i) => (
+        <fieldset class="quiz-pergunta" data-pergunta={i}>
+          <legend>
+            <span class="quiz-num">{i + 1}.</span> {q.enunciado}
+          </legend>
+          <ul class="quiz-alts">
+            {q.alternativas.map((a, j) => (
+              <li class="quiz-alt" data-alt={j}>
+                <label>
+                  <input type="radio" name={`q-${id}-${i}`} value={j} />
+                  <span class="quiz-texto">{a.texto}</span>
+                </label>
+                <p class="quiz-expl" data-expl hidden />
+              </li>
+            ))}
+          </ul>
+        </fieldset>
+      ))
+    }
+    <div class="quiz-acoes">
+      <button type="submit" class="quiz-btn quiz-btn-primario" data-corrigir>Corrigir</button>
+      <button type="button" class="quiz-btn" data-refazer hidden>Refazer</button>
+    </div>
+    <p class="quiz-resultado" data-resultado role="status" aria-live="polite" tabindex="-1"></p>
+  </form>
+</section>
+
+<style>
+  .quiz { margin: 2rem 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+  .quiz-titulo { margin: 0 0 0.75rem; }
+  .quiz-melhor { margin: 0 0 0.75rem; color: var(--text-muted); font-size: 0.9rem; }
+  .quiz-pergunta { border: 0; padding: 0; margin: 0 0 1.5rem; min-width: 0; }
+  .quiz-pergunta legend { font-weight: 600; padding: 0; margin-bottom: 0.6rem; }
+  .quiz-num { color: var(--accent); }
+  .quiz-alts { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+  .quiz-alt { border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.8rem; background: var(--bg); }
+  .quiz-alt label { display: flex; gap: 0.6rem; align-items: flex-start; cursor: pointer; }
+  .quiz-alt input { margin-top: 0.3rem; accent-color: var(--accent); }
+  .quiz-alt:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .quiz-alt[data-estado="certa"] { border-color: var(--ok); }
+  .quiz-alt[data-estado="errada"] { border-color: var(--danger); }
+  .quiz-expl { margin: 0.4rem 0 0 1.6rem; font-size: 0.92rem; color: var(--text-muted); }
+  .quiz-alt[data-estado="certa"] .quiz-expl strong { color: var(--ok); }
+  .quiz-alt[data-estado="errada"] .quiz-expl strong { color: var(--danger); }
+  .quiz-acoes { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+  .quiz-btn { font: inherit; font-weight: 600; padding: 0.5rem 1.1rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .quiz-btn:hover { border-color: var(--accent); }
+  .quiz-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .quiz-btn-primario { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+  .quiz-resultado { margin: 1rem 0 0; font-weight: 600; }
+  .quiz-resultado:focus { outline: none; }
+</style>
+
+<script>
+  import { pontuar, type Pergunta } from "../lib/quiz";
+  import { carregar, salvar, registrarQuiz } from "../lib/progresso";
+
+  function obterStorage(): Storage | null {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  function notaSalva(quizId: string): number | null {
+    const v = carregar(obterStorage()).quizzes[quizId];
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  }
+
+  function pct(n: number): string {
+    return `${Math.round(n * 100)}%`;
+  }
+
+  function escreverExplicacao(el: HTMLElement, rotulo: string | null, texto: string) {
+    el.textContent = "";
+    if (rotulo) {
+      const s = document.createElement("strong");
+      s.textContent = rotulo;
+      el.append(s, texto);
+    } else {
+      el.append(texto);
+    }
+    el.hidden = false;
+  }
+
+  function iniciar(raiz: HTMLElement) {
+    const quizId = raiz.dataset.quizId ?? "";
+    const dadosEl = raiz.querySelector<HTMLScriptElement>("script.quiz-dados");
+    const form = raiz.querySelector<HTMLFormElement>("form");
+    if (!quizId || !dadosEl || !form) return;
+    let perguntas: Pergunta[];
+    try {
+      perguntas = JSON.parse(dadosEl.textContent ?? "[]");
+    } catch {
+      return;
+    }
+    const btnCorrigir = form.querySelector<HTMLButtonElement>("[data-corrigir]")!;
+    const btnRefazer = form.querySelector<HTMLButtonElement>("[data-refazer]")!;
+    const resultado = form.querySelector<HTMLElement>("[data-resultado]")!;
+    const melhorEl = raiz.querySelector<HTMLElement>("[data-melhor]")!;
+    const perguntasEl = Array.from(form.querySelectorAll<HTMLElement>("[data-pergunta]"));
+
+    function mostrarMelhor() {
+      const n = notaSalva(quizId);
+      melhorEl.hidden = n === null;
+      if (n !== null) melhorEl.textContent = `Sua melhor nota neste quiz: ${pct(n)}.`;
+    }
+
+    function respostas(): (number | null)[] {
+      return perguntasEl.map((el) => {
+        const marcado = el.querySelector<HTMLInputElement>("input:checked");
+        return marcado ? Number(marcado.value) : null;
+      });
+    }
+
+    function travar(travado: boolean) {
+      form!.querySelectorAll<HTMLInputElement>("input[type=radio]").forEach((i) => (i.disabled = travado));
+    }
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!btnRefazer.hidden) return;
+      const resp = respostas();
+      const { acertos, total, nota } = pontuar(perguntas, resp);
+      perguntasEl.forEach((pEl, i) => {
+        pEl.querySelectorAll<HTMLElement>("[data-alt]").forEach((li) => {
+          const j = Number(li.dataset.alt);
+          const alt = perguntas[i].alternativas[j];
+          const escolhida = resp[i] === j;
+          const expl = li.querySelector<HTMLElement>("[data-expl]")!;
+          if (alt.correta) {
+            li.dataset.estado = "certa";
+            escreverExplicacao(expl, escolhida ? "Correta. " : "Esta era a correta. ", alt.explicacao);
+          } else if (escolhida) {
+            li.dataset.estado = "errada";
+            escreverExplicacao(expl, "Incorreta. ", alt.explicacao);
+          } else {
+            escreverExplicacao(expl, null, alt.explicacao);
+          }
+        });
+      });
+      travar(true);
+      btnCorrigir.hidden = true;
+      btnRefazer.hidden = false;
+      resultado.textContent = `Você acertou ${acertos} de ${total} (${pct(nota)}).`;
+      if (total > 0 && Number.isFinite(nota) && nota >= 0 && nota <= 1) {
+        const store = obterStorage();
+        salvar(registrarQuiz(carregar(store), quizId, nota), store);
+      }
+      mostrarMelhor();
+      resultado.focus();
+    });
+
+    btnRefazer.addEventListener("click", () => {
+      form.reset();
+      travar(false);
+      form.querySelectorAll<HTMLElement>("[data-alt]").forEach((li) => delete li.dataset.estado);
+      form.querySelectorAll<HTMLElement>("[data-expl]").forEach((e) => {
+        e.hidden = true;
+        e.textContent = "";
+      });
+      resultado.textContent = "";
+      btnRefazer.hidden = true;
+      btnCorrigir.hidden = false;
+      form.querySelector<HTMLInputElement>("input")?.focus();
+    });
+
+    mostrarMelhor();
+  }
+
+  document.querySelectorAll<HTMLElement>(".quiz[data-quiz-id]").forEach(iniciar);
+</script>

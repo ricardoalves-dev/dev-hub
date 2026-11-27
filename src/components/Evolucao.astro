@@ -1,0 +1,33 @@
+---
+import { urlDaAula } from "../lib/catalogo";
+
+interface Props {
+  de: string;
+  antes: string;
+  agora: string;
+}
+const { de, antes, agora } = Astro.props;
+---
+
+<aside class="evolucao">
+  <p class="evo-titulo">🔁 Evoluindo</p>
+  <p class="evo-troca">
+    <span class="evo-antes"><span class="evo-rotulo">Antes</span> {antes}</span>
+    <span class="evo-seta" aria-hidden="true">→</span>
+    <span class="evo-agora"><span class="evo-rotulo">Agora</span> {agora}</span>
+  </p>
+  <div class="evo-ganho"><slot /></div>
+  <p class="evo-link"><a href={urlDaAula(de)}>Rever a aula onde isso foi ensinado</a></p>
+</aside>
+
+<style>
+  .evolucao { margin: 1.5rem 0; padding: 0.9rem 1.1rem; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--surface); }
+  .evo-titulo { margin: 0 0 0.5rem; font-weight: 700; color: var(--accent); }
+  .evo-troca { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 0.75rem; margin: 0 0 0.5rem; }
+  .evo-rotulo { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-right: 0.25rem; }
+  .evo-antes, .evo-agora { font-family: var(--font-mono); font-size: 0.9rem; overflow-wrap: anywhere; }
+  .evo-seta { color: var(--text-muted); }
+  .evo-ganho :global(> :first-child) { margin-top: 0; }
+  .evo-ganho :global(> :last-child) { margin-bottom: 0.5rem; }
+  .evo-link { margin: 0; font-size: 0.9rem; }
+</style>
