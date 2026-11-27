@@ -1,25 +1,175 @@
 ---
 import Base from "../layouts/Base.astro";
-const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+import BarraProgresso from "../components/BarraProgresso.astro";
+import CardCurso from "../components/CardCurso.astro";
+import { ROTULO_NIVEL } from "../lib/catalogo";
+import { catalogoOrdenado } from "../lib/paginas";
+
+const catalogo = await catalogoOrdenado();
+const { cursos, trilhas } = catalogo;
+const porId = new Map(cursos.map((c) => [c.id, c]));
+
+// Todas as aulas na ordem de estudo, para o card "Continuar de onde parei".
+const retomada = cursos.flatMap((c) =>
+  c.aulas.map((a) => ({ id: a.id, titulo: a.titulo, url: a.url, curso: `${c.titulo} · ${ROTULO_NIVEL[a.nivel]}` })),
+);
+const primeiroCurso = cursos.find((c) => c.aulas.length > 0);
+const primeiraAula = primeiroCurso?.aulas[0];
 ---
 
 <Base titulo="Dev Hub">
   <section class="hero">
-    <p class="eyebrow">Cursos de programação</p>
+    <p class="eyebrow">Cursos de programação em português</p>
     <h1>Dev Hub</h1>
     <p class="pitch">
-      Trilhas curtas e diretas para quem já programa: do problema ao exemplo real, com quizzes e progresso salvo no seu navegador.
+      Cursos completos para quem já programa: do problema real ao exemplo que roda, com quizzes, projeto final e progresso salvo no seu navegador.
     </p>
-    <a class="cta" href={`${base}/#trilhas`}>Ver trilhas</a>
   </section>
-  <section id="trilhas" aria-label="Trilhas"></section>
+
+  {primeiraAula && primeiroCurso && (
+    <section class="retomada" data-retomada={JSON.stringify(retomada)} data-estado="novo" aria-label="Seu ponto de partida">
+      <div class="card-retomada cor-curso" style={`--cor-curso: ${primeiroCurso.cor}`} data-quando="retomar">
+        <span class="ret-icone" aria-hidden="true">▶</span>
+        <div class="ret-texto">
+          <p class="ret-rotulo">Continuar de onde parei</p>
+          <p class="ret-titulo" data-retomada-titulo>{primeiraAula.titulo}</p>
+          <p class="ret-curso" data-retomada-curso>{primeiroCurso.titulo}</p>
+        </div>
+        <a class="cta" href={primeiraAula.url} data-retomada-link>Continuar</a>
+      </div>
+      <div class="card-retomada cor-curso" style={`--cor-curso: ${primeiroCurso.cor}`} data-quando="novo">
+        <span class="ret-icone ret-emoji" aria-hidden="true">{primeiroCurso.icone}</span>
+        <div class="ret-texto">
+          <p class="ret-rotulo">Comece por aqui</p>
+          <p class="ret-titulo">{primeiroCurso.titulo}</p>
+          <p class="ret-curso">{primeiroCurso.resumo}</p>
+        </div>
+        <a class="cta" href={primeiraAula.url}>Começar</a>
+      </div>
+      <div class="card-retomada completo" data-quando="completo">
+        <span class="ret-icone ret-emoji" aria-hidden="true">🎉</span>
+        <div class="ret-texto">
+          <p class="ret-rotulo">Tudo em dia</p>
+          <p class="ret-titulo">Você concluiu todas as aulas disponíveis.</p>
+          <p class="ret-curso">Que tal revisar um quiz ou partir para o projeto final?</p>
+        </div>
+      </div>
+    </section>
+  )}
+
+  <section id="trilhas" class="secao" aria-labelledby="trilhas-titulo">
+    <div class="secao-cabecalho">
+      <h2 id="trilhas-titulo">Trilhas</h2>
+      <p>Sequências de cursos pensadas para levar você de um ponto a outro.</p>
+    </div>
+    <div class="trilhas">
+      {trilhas.map((t) => {
+        const cursosDaTrilha = t.cursos.map((id) => porId.get(id)!);
+        const ids = cursosDaTrilha.flatMap((c) => c.aulas.map((a) => a.id));
+        return (
+          <article class="trilha">
+            <div class="trilha-topo">
+              <h3><a href={t.url} class="trilha-link">{t.titulo}</a></h3>
+              <span class="status-curso" data-status-curso={JSON.stringify(ids)}>Não iniciado</span>
+            </div>
+            <p class="trilha-resumo">{t.resumo}</p>
+            <BarraProgresso ids={ids} rotulo={`Progresso na trilha ${t.titulo}`} />
+            <ol class="trilha-cursos">
+              {cursosDaTrilha.map((c, i) => (
+                <li class="cor-curso" style={`--cor-curso: ${c.cor}`}>
+                  <span class="tc-num" aria-hidden="true">{i + 1}</span>
+                  <span class="tc-icone" aria-hidden="true">{c.icone}</span>
+                  <a href={c.url} class="tc-nome">{c.titulo}</a>
+                  <div class="tc-barra">
+                    <BarraProgresso ids={c.aulas.map((a) => a.id)} rotulo={`Progresso em ${c.titulo}`} compacta />
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <a class="ver-trilha" href={t.url}>Ver a trilha completa →</a>
+          </article>
+        );
+      })}
+    </div>
+  </section>
+
+  <section id="cursos" class="secao" aria-labelledby="cursos-titulo">
+    <div class="secao-cabecalho">
+      <h2 id="cursos-titulo">Catálogo de cursos</h2>
+      <p>Cada curso tem ambientação, três níveis, quizzes e um projeto final.</p>
+    </div>
+    <div class="grade">
+      {cursos.map((c) => <CardCurso curso={c} />)}
+    </div>
+  </section>
 </Base>
 
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
 <style>
-  .hero { padding-block: clamp(2rem, 8vw, 6rem); max-width: 48rem; }
-  .eyebrow { color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; font-size: 0.8rem; margin: 0 0 1rem; }
-  h1 { font-size: clamp(2.8rem, 9vw, 5rem); margin-bottom: 1rem; background: linear-gradient(120deg, var(--text), var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .pitch { font-size: clamp(1.1rem, 2.5vw, 1.35rem); color: var(--text-muted); margin: 0 0 2rem; }
-  .cta { display: inline-block; background: var(--accent); color: var(--accent-contrast); padding: 0.8rem 1.5rem; border-radius: 12px; font-weight: 600; text-decoration: none; }
-  .cta:hover { filter: brightness(1.1); }
+  .hero { padding-block: clamp(1rem, 6vw, 4rem) clamp(1.5rem, 4vw, 2.5rem); max-width: 48rem; }
+  h1 {
+    font-size: clamp(2.8rem, 9vw, 5rem); margin-bottom: 1rem;
+    background: linear-gradient(120deg, var(--text), var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .pitch { font-size: clamp(1.1rem, 2.5vw, 1.3rem); color: var(--text-muted); margin: 0; line-height: 1.6; }
+
+  /* Retomada: só o card do estado atual aparece. Sem JS, fica "Comece por aqui". */
+  .retomada { margin-bottom: 3.5rem; }
+  .retomada > [data-quando] { display: none; }
+  .retomada[data-estado="novo"] > [data-quando="novo"],
+  .retomada[data-estado="retomar"] > [data-quando="retomar"],
+  .retomada[data-estado="completo"] > [data-quando="completo"] { display: flex; }
+  .card-retomada {
+    align-items: center; flex-wrap: wrap; gap: 1rem 1.25rem; padding: 1.25rem 1.4rem; border-radius: 18px;
+    border: 1px solid var(--cor-curso-borda, var(--border));
+    background: linear-gradient(110deg, var(--cor-curso-suave, var(--surface)), var(--surface));
+    box-shadow: 0 18px 40px -30px var(--cor-curso, var(--accent));
+  }
+  .completo { border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+  .ret-icone {
+    flex: none; display: grid; place-items: center; width: 3rem; height: 3rem; border-radius: 50%;
+    background: var(--cor-curso, var(--accent)); color: #fff; font-size: 1rem;
+  }
+  .ret-emoji { border-radius: 14px; background: var(--surface); border: 1px solid var(--border); font-size: 1.6rem; }
+  .ret-texto { flex: 1 1 14rem; min-width: 0; }
+  .ret-rotulo { margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--cor-curso-texto, var(--ok)); }
+  .ret-titulo { margin: 0.1rem 0 0; font-size: 1.15rem; font-weight: 700; line-height: 1.35; }
+  .ret-curso { margin: 0.15rem 0 0; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; }
+  .cta {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 2.8rem; padding: 0.65rem 1.3rem;
+    border-radius: 12px; font-weight: 700; text-decoration: none; background: var(--cor-curso, var(--accent)); color: #fff;
+  }
+  .cta:hover { filter: brightness(1.08); }
+
+  .secao { margin-bottom: 4rem; }
+  .secao-cabecalho { margin-bottom: 1.5rem; }
+  .secao-cabecalho h2 { margin: 0 0 0.3rem; }
+  .secao-cabecalho p { margin: 0; color: var(--text-muted); }
+
+  .trilhas { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); }
+  .trilha {
+    display: grid; gap: 1rem; padding: 1.4rem; border-radius: 18px; border: 1px solid var(--border); background: var(--surface);
+  }
+  .trilha-topo { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .trilha h3 { margin: 0; font-size: 1.3rem; }
+  .trilha-link { color: var(--text); text-decoration: none; }
+  .trilha-link:hover { color: var(--accent); }
+  .trilha-resumo { margin: 0; color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; }
+  .trilha-cursos { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+  .trilha-cursos li {
+    display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 0.35rem 0.6rem;
+    padding: 0.7rem 0.8rem; border-radius: 12px; background: var(--cor-curso-suave);
+  }
+  .tc-num { font-size: 0.78rem; font-weight: 700; color: var(--text-muted); width: 1.2rem; text-align: center; }
+  .tc-icone { font-size: 1.2rem; }
+  .tc-nome { font-weight: 600; color: var(--text); text-decoration: none; }
+  .tc-nome:hover { color: var(--cor-curso-texto); text-decoration: underline; }
+  .tc-barra { grid-column: 1 / -1; }
+  .ver-trilha { font-weight: 600; font-size: 0.92rem; text-decoration: none; justify-self: start; }
+  .ver-trilha:hover { text-decoration: underline; }
+
+  .grade { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); }
 </style>
