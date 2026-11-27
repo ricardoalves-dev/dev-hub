@@ -1,4 +1,4 @@
 docs/referencias/
 node_modules/
-dist/
+/dist/
 .astro/
