@@ -1,0 +1,210 @@
+---
+// Página do projeto final: README de projetos/<curso>/README.md renderizado (collection
+// `projetos`), card de download do .zip e passo a passo de uso da skill /avaliar-projeto.
+// A rota precisa bater com urlDoProjeto() e só existe para cursos com temProjeto().
+import { getCollection, render, type CollectionEntry } from "astro:content";
+import Base from "../../../layouts/Base.astro";
+import { url, type CursoCatalogo } from "../../../lib/catalogo";
+import { catalogoOrdenado, temProjeto } from "../../../lib/paginas";
+
+export async function getStaticPaths() {
+  const catalogo = await catalogoOrdenado();
+  const projetos = await getCollection("projetos");
+  return catalogo.cursos
+    .filter((curso) => temProjeto(curso.id))
+    .map((curso) => {
+      const projeto = projetos.find((p) => p.id === curso.id);
+      if (!projeto) throw new Error(`projetos/${curso.id}/README.md não entrou na collection "projetos".`);
+      return { params: { curso: curso.id }, props: { curso, projeto } };
+    });
+}
+
+interface Props {
+  curso: CursoCatalogo;
+  projeto: CollectionEntry<"projetos">;
+}
+const { curso, projeto } = Astro.props;
+const { Content, headings } = await render(projeto);
+
+// O H1 do README vira o título da página; o H1 renderizado fica oculto para não duplicar.
+const tituloReadme = headings.find((h) => h.depth === 1)?.text ?? "Projeto final";
+const titulo = tituloReadme.replace(/^Projeto final:\s*/i, "");
+const pastaRaiz = `${curso.id}-projeto-final`;
+const arquivoZip = `${pastaRaiz}.zip`;
+const urlZip = url(`/downloads/${arquivoZip}`);
+const ultimaAula = curso.aulas[curso.aulas.length - 1];
+---
+
+<Base titulo={`Projeto final · ${curso.titulo}`} descricao={`Projeto final do curso ${curso.titulo}: ${titulo}.`}>
+  <div class="cor-curso pagina" style={`--cor-curso: ${curso.cor}`}>
+    <header class="hero">
+      <nav class="migalhas" aria-label="Você está em">
+        <a href={curso.url}>{curso.icone} {curso.titulo}</a>
+        <span aria-hidden="true">/</span>
+        <span>Projeto final</span>
+      </nav>
+      <p class="eyebrow">Projeto final</p>
+      <h1>{titulo}</h1>
+      <p class="resumo">
+        Coloque em prática tudo o que viu no curso. O escopo está fechado no README abaixo, o roadmap vai
+        em etapas e uma skill do Claude Code avalia seu repositório a cada passo.
+      </p>
+    </header>
+
+    <div class="colunas">
+      <article class="readme" aria-label="README do projeto">
+        <p class="readme-rotulo"><span aria-hidden="true">📄</span> README.md</p>
+        <div class="prose conteudo">
+          <Content />
+        </div>
+      </article>
+
+      <aside class="lado" aria-label="Download e instruções">
+        <section class="card baixar" aria-labelledby="baixar-titulo">
+          <span class="card-icone" aria-hidden="true">📦</span>
+          <h2 id="baixar-titulo">Baixar projeto</h2>
+          <p>
+            Um <code>.zip</code> com a pasta <code>{pastaRaiz}/</code>: o <code>README.md</code>, um
+            <code>CLAUDE.md</code> e a skill em <code>.claude/skills/avaliar-projeto/</code>.
+          </p>
+          <a class="cta" href={urlZip} download={arquivoZip}>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+            Baixar {arquivoZip}
+          </a>
+          <p class="nota">
+            A pasta <code>.claude/</code> começa com ponto e pode ficar oculta no seu gerenciador de arquivos.
+          </p>
+        </section>
+
+        <section class="card passos-card" aria-labelledby="passos-titulo">
+          <h2 id="passos-titulo">Como fazer</h2>
+          <ol class="passos">
+            <li>
+              <strong>Descompacte</strong> o zip em uma pasta nova, fora de outros repositórios.
+            </li>
+            <li>
+              <strong>Crie o repositório</strong> dentro da pasta:
+              <pre><code>cd {pastaRaiz}
+git init
+git add .
+git commit -m "chore: iniciar projeto final"</code></pre>
+            </li>
+            <li>
+              <strong>Implemente etapa por etapa</strong>, seguindo o roadmap do README, na linguagem que preferir.
+              Faça commits pequenos: eles servem de evidência na avaliação.
+            </li>
+            <li>
+              <strong>Rode a avaliação</strong> no Claude Code, aberto na pasta do projeto, ao terminar cada etapa:
+              <pre><code>/avaliar-projeto</code></pre>
+              Se a etapa estiver 100% atendida, a skill marca os checkboxes dela no README. Se não, diz o que falta.
+            </li>
+            <li>
+              <strong>Peça a visão geral</strong> quando quiser um relatório de todas as etapas, sem alterar nada:
+              <pre><code>/avaliar-projeto completo</code></pre>
+            </li>
+          </ol>
+        </section>
+
+        <aside class="aviso" aria-label="Onde fica o progresso">
+          <span aria-hidden="true">💡</span>
+          <p>
+            O progresso do projeto vive nos checkboxes do <code>README.md</code> do <strong>seu repositório</strong>.
+            Este site não acompanha o projeto final, só as aulas que você marca como concluídas.
+          </p>
+        </aside>
+      </aside>
+    </div>
+
+    <nav class="rodape" aria-label="Navegação do curso">
+      {ultimaAula && (
+        <a class="vizinha" href={ultimaAula.url}>
+          <span class="dir">← Última aula</span>
+          <span class="vtitulo">{ultimaAula.titulo}</span>
+        </a>
+      )}
+      <a class="vizinha" href={curso.url}>
+        <span class="dir">Visão geral</span>
+        <span class="vtitulo">{curso.titulo}</span>
+      </a>
+    </nav>
+  </div>
+</Base>
+
+<style>
+  .pagina { display: grid; gap: 2rem; }
+  .hero {
+    padding: clamp(1.5rem, 4vw, 2.5rem); border-radius: 24px;
+    border: 1px solid var(--cor-curso-borda);
+    background:
+      radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--cor-curso) 22%, transparent), transparent 55%),
+      var(--cor-curso-suave);
+  }
+  .migalhas { display: flex; flex-wrap: wrap; gap: 0.5rem; font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1rem; }
+  .migalhas a { color: var(--cor-curso-texto); text-decoration: none; font-weight: 600; }
+  .migalhas a:hover { text-decoration: underline; }
+  h1 { margin-bottom: 0.75rem; overflow-wrap: anywhere; }
+  .resumo { margin: 0; font-size: 1.15rem; color: var(--text-muted); max-width: 60ch; line-height: 1.6; }
+
+  .colunas { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem; align-items: start; }
+  @media (min-width: 960px) {
+    .colunas { grid-template-columns: minmax(0, 1fr) 21rem; gap: 2.5rem; }
+    .lado { position: sticky; top: 5.5rem; order: 2; }
+  }
+  /* No celular o download e o passo a passo vêm antes do README longo. */
+  @media (max-width: 959px) { .lado { order: -1; } }
+
+  .readme { min-width: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); padding: clamp(1.1rem, 3vw, 2rem); }
+  .readme-rotulo {
+    margin: 0 0 1.25rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 0.85rem; color: var(--text-muted);
+  }
+  .conteudo { max-width: none; overflow-wrap: break-word; }
+  .conteudo :global(h1:first-child) { display: none; }
+  .conteudo :global(h1:first-child + *) { margin-top: 0; }
+  .conteudo :global(h2:first-of-type) { margin-top: 0; }
+  .conteudo :global(hr) { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
+  .conteudo :global(table) {
+    display: block; overflow-x: auto; border-collapse: collapse; margin: 1.5rem 0;
+    font-size: 0.95rem; line-height: 1.5; border: 1px solid var(--border); border-radius: 12px;
+  }
+  .conteudo :global(th), .conteudo :global(td) { padding: 0.6rem 0.9rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+  .conteudo :global(thead th) { background: var(--cor-curso-suave); font-weight: 700; }
+  .conteudo :global(tbody tr:last-child td) { border-bottom: 0; }
+  .conteudo :global(.contains-task-list) { list-style: none; padding-left: 0.25rem; }
+  .conteudo :global(.task-list-item) { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.35rem 0; }
+  .conteudo :global(.task-list-item input) { flex: none; margin: 0; accent-color: var(--cor-curso); transform: translateY(0.1em); }
+
+  .lado { display: grid; gap: 1rem; min-width: 0; }
+  .card { border: 1px solid var(--border); border-radius: 18px; background: var(--surface); padding: 1.25rem; }
+  .card h2 { margin: 0 0 0.5rem; font-size: 1.2rem; }
+  .card p { margin: 0 0 1rem; color: var(--text-muted); font-size: 0.93rem; line-height: 1.55; }
+  .baixar { border-color: var(--cor-curso-borda); background: var(--cor-curso-suave); }
+  .card-icone { display: block; font-size: 1.8rem; margin-bottom: 0.4rem; }
+  .cta {
+    display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.9rem;
+    padding: 0.7rem 1.1rem; border-radius: 12px; font-weight: 700; text-decoration: none;
+    background: var(--cor-curso); color: #fff; transition: filter 0.15s ease; overflow-wrap: anywhere; text-align: center;
+  }
+  .cta:hover { filter: brightness(1.08); }
+  .baixar .nota { margin: 0.9rem 0 0; font-size: 0.85rem; }
+
+  .passos { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.85rem; font-size: 0.93rem; line-height: 1.55; }
+  .passos li::marker { font-weight: 700; color: var(--cor-curso-texto); }
+  .passos pre { margin: 0.5rem 0; padding: 0.7rem 0.9rem; font-size: 0.82rem; }
+
+  .aviso {
+    display: flex; gap: 0.75rem; align-items: flex-start; padding: 1rem 1.1rem; border-radius: 16px;
+    border: 1px dashed var(--cor-curso-borda); background: var(--surface);
+  }
+  .aviso p { margin: 0; font-size: 0.9rem; line-height: 1.55; color: var(--text-muted); }
+
+  .rodape { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+  .vizinha {
+    display: grid; gap: 0.2rem; padding: 1rem 1.2rem; border-radius: 16px; text-decoration: none;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    transition: border-color 0.15s ease, transform 0.15s ease;
+  }
+  .vizinha:hover { border-color: var(--cor-curso-borda); transform: translateY(-1px); }
+  .dir { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cor-curso-texto); }
+  .vtitulo { font-weight: 600; }
+</style>

@@ -42,4 +42,16 @@ const trilhas = defineCollection({
   }),
 });
 
-export const collections = { cursos, aulas, trilhas };
+const projetos = defineCollection({
+  // README do projeto final de cada curso (projetos/<curso>/README.md), renderizado na
+  // página /cursos/<curso>/projeto/. id = nome da pasta do curso (ex.: "docker").
+  // O mesmo arquivo vai no .zip do projeto (src/pages/downloads/[curso]-projeto-final.zip.ts).
+  loader: glob({
+    base: "./projetos",
+    pattern: "*/README.md",
+    generateId: ({ entry }) => entry.split("/")[0],
+  }),
+  schema: z.object({}),
+});
+
+export const collections = { cursos, aulas, trilhas, projetos };
