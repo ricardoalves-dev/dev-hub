@@ -45,9 +45,16 @@ export function desmarcarAula(p: Progresso, id: string): Progresso {
   return { ...p, aulas, quizzes: { ...p.quizzes } };
 }
 
+/**
+ * Guarda a melhor nota do quiz (entre 0 e 1). Uma nota não finita é ignorada e uma
+ * fora do intervalo é limitada a ele: um valor inválido no storage faria o próximo
+ * `carregar` descartar todo o progresso.
+ */
 export function registrarQuiz(p: Progresso, quizId: string, nota: number): Progresso {
+  if (!Number.isFinite(nota)) return { ...p, aulas: { ...p.aulas }, quizzes: { ...p.quizzes } };
+  const limitada = Math.min(1, Math.max(0, nota));
   const anterior = p.quizzes[quizId];
-  const melhor = anterior === undefined ? nota : Math.max(anterior, nota);
+  const melhor = anterior === undefined ? limitada : Math.max(anterior, limitada);
   return { ...p, aulas: { ...p.aulas }, quizzes: { ...p.quizzes, [quizId]: melhor } };
 }
 

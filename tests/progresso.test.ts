@@ -84,6 +84,20 @@ describe("mutações imutáveis", () => {
     expect(registrarQuiz(b, "q", 1).quizzes.q).toBe(1);
     expect(a.quizzes.q).toBe(0.8);
   });
+  it("registrarQuiz ignora nota não finita", () => {
+    expect(registrarQuiz(progressoVazio(), "q", Number.NaN).quizzes).toEqual({});
+    expect(registrarQuiz(progressoVazio(), "q", Infinity).quizzes).toEqual({});
+    const a = registrarQuiz(progressoVazio(), "q", 0.6);
+    expect(registrarQuiz(a, "q", Number.NaN).quizzes.q).toBe(0.6);
+  });
+  it("registrarQuiz limita a nota a [0, 1]", () => {
+    expect(registrarQuiz(progressoVazio(), "q", 1.5).quizzes.q).toBe(1);
+    expect(registrarQuiz(progressoVazio(), "q", -1).quizzes.q).toBe(0);
+  });
+  it("registrarQuiz com nota limitada continua válido para validarImportacao", () => {
+    const p = registrarQuiz(progressoVazio(), "q", 1.5);
+    expect(validarImportacao(exportar(p)).ok).toBe(true);
+  });
   it("registrarVisita define ultimaAula", () => {
     const p0 = progressoVazio();
     expect(registrarVisita(p0, "x").ultimaAula).toBe("x");
