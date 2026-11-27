@@ -197,7 +197,7 @@ node:24.11.1-alpine3.22  ──▶  índice  sha256:3f1c…   ← o digest que v
                                 └─ …outras plataformas
 ```
 
-Fixar o digest do **índice** mantém essa escolha automática. Se você copiar o digest de uma das imagens de dentro do índice, fixa também a arquitetura, e o mesmo Dockerfile deixa de funcionar na máquina de quem usa a outra.
+Fixar o digest do **índice** mantém essa escolha automática. Se você copiar o digest de uma das imagens de dentro do índice, fixa também a arquitetura. Na máquina de quem usa a outra, o build passa a rodar por emulação (o QEMU que o Docker Desktop traz), bem mais lento, e falha onde não há emulação instalada.
 
 As **suas** imagens, por padrão, são construídas só para a arquitetura da máquina que fez o build. O problema clássico: alguém constrói num Mac com Apple Silicon (`arm64`), publica, e o servidor (`amd64`) não consegue rodar:
 
@@ -254,7 +254,7 @@ Troque `registry.exemplo.com` pelo seu registry (no Docker Hub, `seu-usuario/min
     {
       enunciado: "Você fixou FROM node:24.11.1-alpine3.22@sha256:… copiando o digest da imagem linux/amd64 de dentro do índice. Qual é o efeito colateral?",
       alternativas: [
-        { texto: "Em Macs com Apple Silicon, o build passa a ser amd64.", correta: true, explicacao: "O digest de uma imagem de dentro do índice fixa também a arquitetura. O digest do índice mantém a escolha automática por plataforma." },
+        { texto: "Em Macs com Apple Silicon, o build roda emulado, como amd64.", correta: true, explicacao: "O digest de uma imagem de dentro do índice fixa também a arquitetura: com QEMU o build funciona, mas lento, e sem emulação falha. O digest do índice mantém a escolha automática por plataforma." },
         { texto: "Nenhum: um digest sempre aponta para todas as arquiteturas.", explicacao: "Só o digest do índice cobre todas as plataformas. Cada imagem de dentro dele tem um digest próprio, de uma arquitetura só." },
         { texto: "O build falha, porque tag e digest não podem aparecer juntos.", explicacao: "Podem: com os dois, o digest é o que vale e a tag fica como documentação." },
       ],

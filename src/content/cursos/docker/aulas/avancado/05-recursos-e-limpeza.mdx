@@ -40,7 +40,7 @@ A diferença de comportamento importa: estourar a CPU é lentidão, estourar a m
 
 Um container sem limite é um hóspede que pode ligar todos os aparelhos do hotel na mesma tomada: quando o disjuntor cai, cai para todo mundo. O limite de memória é o disjuntor do quarto, que desarma só ali. E o `restart` é a recepção religando o disjuntor do quarto.
 
-O disco do Docker é a garagem de casa. Nada ali entra sozinho: cada caixa foi você que trouxe, um build de cada vez. Mas ninguém tira nada se você não fizer uma faxina de vez em quando, e jogar tudo fora de uma vez, sem olhar, é como a faxina leva junto o que não devia.
+O disco do Docker é a garagem de casa. Nada ali entra sozinho: cada caixa foi você que trouxe, um build de cada vez. Mas ninguém tira nada se você não fizer uma faxina de vez em quando, e jogar tudo fora de uma vez, sem olhar, é assim que a faxina leva junto o que não devia.
 
 ## O diagrama: de onde vem o lixo
 
@@ -209,7 +209,7 @@ Um vazamento ou um pico na API deixa de derrubar o banco e a máquina: a API mor
 - Sem limites, um container pode consumir toda a memória e CPU da máquina. `--memory` e `--cpus` no `docker run`, ou `deploy.resources.limits` no Compose, impõem os limites.
 - Estourar a CPU é lentidão; estourar a memória é `OOM kill`, código `137` e `OOMKilled: true`. Combine o limite com `restart: unless-stopped`.
 - O log padrão (`json-file`) não rotaciona: configure `max-size` e `max-file`, ou use o driver `local`.
-- `docker system df` mostra o que ocupa o disco. `container`, `image`, `builder` e `network prune` são seguros; `volume prune -a` e `system prune --volumes` podem apagar dados de banco.
+- `docker system df` mostra o que ocupa o disco. `container`, `image`, `builder` e `network prune` são seguros; `volume prune -a` pode apagar o volume nomeado de um banco parado, e `system prune --volumes`, os volumes anônimos, como os de um `docker run postgres` sem `-v`.
 - `--rm` nas tarefas pontuais e `docker compose down --rmi local` evitam o lixo antes de ele existir.
 
 ## Retrospectiva do nível avançado
@@ -252,7 +252,7 @@ Estes tópicos vão além deste curso. Procure-os quando a necessidade aparecer:
 
 ## Agora, o projeto final
 
-O projeto final junta tudo isso numa API de tarefas, na linguagem que você quiser: multi-stage build, imagem final slim ou alpine, usuário não root, `.dockerignore`, cache bem aproveitado, Compose com `.env`, healthcheck, `depends_on` com condição, named volume, rede customizada, o banco sem porta no host e nenhum segredo versionado. Cada item tem uma aula por trás, e a skill de avaliação do projeto acompanha o seu progresso etapa por etapa.
+O projeto final junta tudo isso numa API de tarefas, na linguagem que você quiser: multi-stage build, imagem final slim ou alpine, usuário não root, `.dockerignore`, cache bem aproveitado, Compose com `.env` (ou um secret do Compose para a senha), healthcheck, `depends_on` com condição, named volume, rede customizada, o banco sem porta no host e nenhum segredo versionado. Cada item tem uma aula por trás, e a skill de avaliação do projeto acompanha o seu progresso etapa por etapa.
 
 **[Ir para o projeto final](/dev-hub/cursos/docker/projeto/)**
 
@@ -262,8 +262,8 @@ O projeto final junta tudo isso numa API de tarefas, na linguagem que você quis
     {
       enunciado: "O container da API some de vez em quando com código de saída 137, e docker inspect mostra OOMKilled: true. O que aconteceu?",
       alternativas: [
-        { texto: "O healthcheck falhou três vezes seguidas e o Docker matou o container.", explicacao: "O Docker não mata containers por healthcheck. O OOMKilled indica que o kernel matou o processo por memória." },
         { texto: "O processo passou do limite de memória e o kernel o matou com SIGKILL.", correta: true, explicacao: "137 é 128 + 9, o SIGKILL. Ou o limite está baixo demais para a aplicação, ou ela tem um vazamento de memória." },
+        { texto: "O healthcheck falhou três vezes seguidas e o Docker matou o container.", explicacao: "O Docker não mata containers por healthcheck. O OOMKilled indica que o kernel matou o processo por memória." },
         { texto: "O processo passou do limite de CPU definido em deploy.resources.limits.", explicacao: "Estourar a CPU só deixa o processo mais lento. Quem leva ao OOM kill é o limite de memória." },
       ],
     },
@@ -271,24 +271,24 @@ O projeto final junta tudo isso numa API de tarefas, na linguagem que você quis
       enunciado: "Qual destes comandos pode apagar os dados do banco de um projeto que você derrubou ontem com docker compose down?",
       alternativas: [
         { texto: "docker builder prune", explicacao: "Ele remove só o cache de build. O pior efeito é o próximo build ser mais lento." },
-        { texto: "docker image prune -a", explicacao: "Ele remove imagens sem container, que podem ser baixadas ou construídas de novo. Não toca em volumes." },
         { texto: "docker volume prune -a", correta: true, explicacao: "Com -a, ele remove também volumes nomeados sem container, como o pgdata de um projeto parado. Não há lixeira." },
+        { texto: "docker image prune -a", explicacao: "Ele remove imagens sem container, que podem ser baixadas ou construídas de novo. Não toca em volumes." },
       ],
     },
     {
       enunciado: "Para que serve logging com max-size: 10m e max-file: 3 num serviço do Compose?",
       alternativas: [
-        { texto: "Para rotacionar o log em até 3 arquivos de 10 MB.", correta: true, explicacao: "O driver json-file padrão não rotaciona, e os logs crescem até encher o disco. Com as duas opções, o máximo é 30 MB." },
         { texto: "Para o docker compose logs mostrar só as últimas 10 mil linhas.", explicacao: "As opções limitam o tamanho dos arquivos guardados no disco, não o que o comando exibe. Para isso existe o --tail." },
         { texto: "Para enviar os logs a um serviço externo em lotes de 10 MB.", explicacao: "O json-file grava em arquivos locais. Enviar logs para fora exige outro driver de log." },
+        { texto: "Para rotacionar o log em até 3 arquivos de 10 MB.", correta: true, explicacao: "O driver json-file padrão não rotaciona, e os logs crescem até encher o disco. Com as duas opções, o máximo é 30 MB." },
       ],
     },
     {
       enunciado: "Com restart: unless-stopped, em que situação o Docker NÃO reinicia o container?",
       alternativas: [
         { texto: "Quando o processo morre por OOM kill.", explicacao: "Reinicia: o processo terminou, e é exatamente esse o caso que a política cobre." },
-        { texto: "Quando o servidor reinicia e o Docker sobe de novo.", explicacao: "Reinicia: o unless-stopped traz o container de volta quando o daemon sobe, a não ser que você o tenha parado." },
         { texto: "Quando você o parou com docker compose stop.", correta: true, explicacao: "Um container parado de propósito fica parado, mesmo depois de o Docker reiniciar. É a diferença para o restart: always." },
+        { texto: "Quando o servidor reinicia e o Docker sobe de novo.", explicacao: "Reinicia: o unless-stopped traz o container de volta quando o daemon sobe, a não ser que você o tenha parado." },
       ],
     },
   ]}

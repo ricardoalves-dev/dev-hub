@@ -307,7 +307,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 
 Use nos dois estágios que rodam `npm ci`. O ganho aparece justamente quando a camada de dependências perde o cache.
 
-**Copiar de uma imagem, não só de um estágio.** O `--from` aceita também o nome de uma imagem qualquer, como `COPY --from=busybox:1.37 /bin/wget /usr/local/bin/wget`. É útil para trazer um único binário sem herdar a imagem inteira.
+**Copiar de uma imagem, não só de um estágio.** O `--from` aceita também o nome de uma imagem qualquer, no formato `COPY --from=<imagem>:<tag> /caminho/na/imagem /destino`. É útil para trazer um único binário ou arquivo pronto de outra imagem sem herdar a imagem inteira; fixe a tag dela como faria num `FROM`.
 
 <Callout tipo="atencao">
 `COPY --from` copia exatamente o caminho que você pedir, do estado final daquele estágio. Se o `npm run build` gerar a saída em outra pasta (`build/` em vez de `dist/`, por exemplo), o `COPY --from=build /app/dist` falha com `not found`. Confira o `outDir` do `tsconfig.json`, ou a configuração do seu bundler, antes de culpar o Docker.
@@ -348,23 +348,23 @@ Em Python, o estágio de build cria um ambiente virtual (`python -m venv /opt/ve
       enunciado: "Num Dockerfile com os estágios build, prod-deps e runtime, nessa ordem, o que vai para a imagem gerada pelo docker build?",
       alternativas: [
         { texto: "As camadas dos três estágios, empilhadas na ordem do Dockerfile.", explicacao: "Os estágios não se empilham. Cada FROM começa do zero, e só o último estágio vira a imagem." },
-        { texto: "Só o estágio runtime, com o que ele copiou dos outros.", correta: true, explicacao: "O resto é descartado. Por isso o compilador e as devDependencies do estágio build não chegam à imagem final." },
         { texto: "O estágio build inteiro, porque é nele que o código foi compilado.", explicacao: "O estágio build só é usado como origem do COPY --from. A imagem final é o último estágio, a não ser que se use --target." },
+        { texto: "Só o estágio runtime, com o que ele copiou dos outros.", correta: true, explicacao: "O resto é descartado. Por isso o compilador e as devDependencies do estágio build não chegam à imagem final." },
       ],
     },
     {
       enunciado: "Por que o estágio runtime copia o package.json, se as dependências já vêm prontas do prod-deps?",
       alternativas: [
-        { texto: "Porque o node exige um package.json para iniciar qualquer script.", explicacao: "O node roda um arquivo .js sem package.json. Aqui ele é necessário por um campo específico: o type." },
+        { texto: "Porque o type: module dele declara que dist/*.js são módulos ES.", correta: true, explicacao: "Com ele, o formato fica explícito e o Node carrega os arquivos direto como ESM. Sem ele, o Node 22.7+ ainda detecta a sintaxe sozinho, mas analisa o arquivo duas vezes e avisa; versões mais antigas falhariam nos import." },
+        { texto: "Porque o node exige um package.json para iniciar qualquer script.", explicacao: "O node roda um arquivo .js sem package.json. Aqui ele importa por um campo específico: o type, que declara o formato dos módulos." },
         { texto: "Porque o COPY --from não funciona sem o package.json no destino.", explicacao: "O COPY --from copia qualquer caminho, sem pré-requisitos. O motivo está em como o Node interpreta o dist/." },
-        { texto: "Porque o type: module dele faz o Node tratar dist/*.js como módulos ES.", correta: true, explicacao: "Sem ele, o Node trataria os arquivos como CommonJS, e os import do código compilado falhariam na inicialização." },
       ],
     },
     {
       enunciado: "Você alterou só o src/server.ts e reconstruiu. O que acontece com o estágio prod-deps?",
       alternativas: [
-        { texto: "Vem inteiro do cache, porque não depende do código-fonte.", correta: true, explicacao: "Ele só copia os manifestos e roda npm ci --omit=dev. Como os manifestos não mudaram, nada nele é refeito." },
         { texto: "É refeito, porque qualquer mudança invalida todos os estágios.", explicacao: "O cache é por instrução e por estágio. O prod-deps nunca copia o src/, então nada nele mudou." },
+        { texto: "Vem inteiro do cache, porque não depende do código-fonte.", correta: true, explicacao: "Ele só copia os manifestos e roda npm ci --omit=dev. Como os manifestos não mudaram, nada nele é refeito." },
         { texto: "É refeito, porque o runtime copia arquivos dele depois do build.", explicacao: "O runtime ser refeito não afeta o cache do prod-deps: o COPY --from só lê o resultado, que continua em cache." },
       ],
     },
@@ -372,8 +372,8 @@ Em Python, o estágio de build cria um ambiente virtual (`python -m venv /opt/ve
       enunciado: "O build falha em COPY --from=build /app/dist ./dist com not found. Qual é a causa mais provável?",
       alternativas: [
         { texto: "O estágio build roda depois do runtime, então o dist/ ainda não existe.", explicacao: "O BuildKit resolve as dependências: um estágio usado no COPY --from sempre termina antes. A pasta é que não está onde se esperava." },
-        { texto: "O .dockerignore lista dist, então o COPY --from não enxerga a pasta.", explicacao: "O .dockerignore só filtra o contexto enviado da sua máquina. Arquivos gerados dentro de um estágio não passam por ele." },
         { texto: "A compilação gerou a saída em outra pasta, diferente de /app/dist.", correta: true, explicacao: "O COPY --from copia o caminho exato. Confira o outDir do tsconfig.json ou a configuração do seu bundler." },
+        { texto: "O .dockerignore lista dist, então o COPY --from não enxerga a pasta.", explicacao: "O .dockerignore só filtra o contexto enviado da sua máquina. Arquivos gerados dentro de um estágio não passam por ele." },
       ],
     },
   ]}

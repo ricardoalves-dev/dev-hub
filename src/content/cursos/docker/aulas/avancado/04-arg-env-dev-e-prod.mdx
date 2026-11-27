@@ -64,7 +64,7 @@ E a pergunta “isto vai no Dockerfile?” tem uma resposta simples, que separa 
 
 A configuração que muda por ambiente sem ser sensível, como o endereço do banco, também fica de fora: vem do Compose, por `environment:`.
 
-## A analogia: a ficha técnica e as preferências do cliente
+## A analogia: a ordem de produção e a etiqueta da caixa
 
 Na fábrica de bolos, o `ARG` é uma anotação na ordem de produção: “use a farinha do lote 24.11”. Ela orienta quem prepara e não vai na etiqueta da caixa, mas fica no registro de produção, que qualquer pessoa com o bolo em mãos consegue consultar (o `docker history`). O `ENV` é a etiqueta colada na caixa, “conservar refrigerado”, que acompanha o bolo até o cliente. E o cliente pode trocar uma preferência na entrega, como pedir sem cobertura, sem a fábrica refazer o bolo: é o `environment:` sobrescrevendo um `ENV`.
 
@@ -272,35 +272,35 @@ Nunca use `ARG` ou `ENV` para senhas, tokens ou chaves, nem como valor padrão �
   id="docker/avancado/arg-env-dev-e-prod"
   perguntas={[
     {
-      enunciado: "O Dockerfile tem ARG NODE_VERSION=24.11.1 antes do primeiro FROM, e um RUN dentro de um estágio usa ${NODE_VERSION}. O valor chega vazio. Por quê?",
+      enunciado: "O Dockerfile tem ARG ALPINE_VERSION=3.22 antes do primeiro FROM, e um RUN dentro de um estágio usa ${ALPINE_VERSION}. O valor chega vazio. Por quê?",
       alternativas: [
         { texto: "Porque um ARG só pode ser usado em instruções FROM.", explicacao: "Um ARG pode ser usado em qualquer instrução, mas precisa estar no escopo. O que está antes do primeiro FROM só vale nas linhas FROM." },
-        { texto: "Porque, dentro do estágio, o ARG precisa ser declarado de novo.", correta: true, explicacao: "Basta um ARG NODE_VERSION, sem valor, depois do FROM: ele herda o valor padrão declarado lá em cima." },
         { texto: "Porque o valor só é lido quando passado com --build-arg.", explicacao: "O valor padrão vale sem --build-arg. O problema é o escopo: dentro do estágio, a variável não foi declarada." },
+        { texto: "Porque, dentro do estágio, o ARG precisa ser declarado de novo.", correta: true, explicacao: "Basta um ARG ALPINE_VERSION, sem valor, depois do FROM: ele herda o valor padrão declarado lá em cima. Com NODE_VERSION você não notaria o problema, porque a imagem node já define um ENV com esse nome." },
       ],
     },
     {
       enunciado: "A API precisa saber, em tempo de execução, qual versão está rodando. O que fazer no Dockerfile?",
       alternativas: [
         { texto: "Ler o ARG APP_VERSION com process.env, que ele já fica disponível.", explicacao: "O ARG existe só durante o build. O container não o enxerga, a não ser que ele seja copiado para um ENV." },
-        { texto: "Escrever a versão num arquivo com RUN e ler o arquivo na inicialização.", explicacao: "Funciona, mas é mais trabalho para o mesmo resultado. O padrão é o ARG que vira ENV, lido com process.env." },
         { texto: "Receber o valor por ARG APP_VERSION e gravá-lo num ENV APP_VERSION.", correta: true, explicacao: "O ARG recebe o valor do build, e o ENV o leva até o container. No fim do estágio, ele invalida pouco cache." },
+        { texto: "Escrever a versão num arquivo com RUN e ler o arquivo na inicialização.", explicacao: "Funciona, mas é mais trabalho para o mesmo resultado. O padrão é o ARG que vira ENV, lido com process.env." },
       ],
     },
     {
       enunciado: "Com o estágio dev desta aula, o compose.dev.yaml monta ./src:/app/src em vez de .:/app. Qual é a vantagem?",
       alternativas: [
-        { texto: "O node_modules da imagem nunca é coberto, sem volume anônimo nem -V.", correta: true, explicacao: "Só o código é montado. As dependências vêm da imagem, e uma dependência nova chega com o próximo --build." },
         { texto: "O bind mount de uma pasta menor é o único que funciona no Windows.", explicacao: "O tamanho da pasta não muda isso. No Windows, o que importa é o projeto estar no sistema de arquivos do WSL." },
+        { texto: "O node_modules da imagem nunca é coberto, sem volume anônimo nem -V.", correta: true, explicacao: "Só o código é montado. As dependências vêm da imagem, e uma dependência nova chega com o próximo --build." },
         { texto: "O tsx só consegue vigiar arquivos dentro de uma pasta chamada src.", explicacao: "O tsx vigia os arquivos que a aplicação importa, em qualquer pasta. A vantagem é não esconder o node_modules." },
       ],
     },
     {
       enunciado: "O Dockerfile tem os estágios base, deps, dev, build, prod-deps e runtime, nessa ordem. O que gera um docker build sem --target?",
       alternativas: [
+        { texto: "O estágio runtime, que é o último, sem passar pelo estágio dev.", correta: true, explicacao: "Por isso o runtime fica no fim do arquivo. O BuildKit só executa os estágios de que o alvo depende." },
         { texto: "O estágio dev, porque é o primeiro com um CMD.", explicacao: "O CMD não define qual estágio vira a imagem. Sem --target, vale o último estágio do arquivo." },
         { texto: "Uma imagem com todos os estágios, e o Compose escolhe qual usar.", explicacao: "Um build gera uma imagem só. O Compose escolhe o estágio pelo build.target, antes do build." },
-        { texto: "O estágio runtime, que é o último, sem passar pelo estágio dev.", correta: true, explicacao: "Por isso o runtime fica no fim do arquivo. O BuildKit só executa os estágios de que o alvo depende." },
       ],
     },
   ]}
