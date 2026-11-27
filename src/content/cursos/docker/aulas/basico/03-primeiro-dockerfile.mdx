@@ -39,7 +39,7 @@ Se a imagem é a receita, o Dockerfile é o **caderno onde você escreve a recei
 
 | Instrução | O que faz | Na receita |
 |---|---|---|
-| `FROM` | Define a imagem base; é sempre a primeira instrução | “Parta desta massa pronta” |
+| `FROM` | Define a imagem base; é a primeira instrução (salvo `ARG` de versão, visto no avançado) | “Parta desta massa pronta” |
 | `WORKDIR` | Define (e cria, se preciso) o diretório de trabalho das instruções seguintes e do container | “Trabalhe nesta bancada” |
 | `COPY` | Copia arquivos do contexto de build para dentro da imagem | “Coloque estes ingredientes” |
 | `RUN` | Executa um comando **durante o build**; o resultado fica gravado na imagem | “Faça isto durante o preparo” |
