@@ -1,0 +1,331 @@
+---
+titulo: "Seu primeiro Dockerfile"
+resumo: "Descreva o ambiente da sua aplicação em um Dockerfile, construa a imagem com docker build e rode uma API Node.js (e uma Flask) em container."
+duracao: "30 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: o `docker run` não escala
+
+Na aula anterior você subiu um servidor Node com um único comando, passando o código como string no `node -e`. Serve para experimentar, mas não para uma aplicação de verdade:
+
+- o código não está em arquivos, não passa por code review e não vai para o Git;
+- não há onde instalar dependências, como o Express;
+- cada pessoa do time precisa digitar (ou copiar) o mesmo comando enorme, e qualquer diferença gera outro ambiente.
+
+Até aqui você só usou imagens dos outros (`nginx`, `node`, `postgres`). Agora precisa de uma imagem **da sua aplicação**, com o seu código e as suas dependências dentro.
+
+## O conceito: Dockerfile e `docker build`
+
+O **Dockerfile** é um arquivo de texto, chamado literalmente `Dockerfile` (sem extensão), na raiz do projeto. Ele lista, em ordem, as instruções para montar a imagem: de que imagem partir, que arquivos copiar, que comandos executar e como iniciar a aplicação.
+
+O `docker build` lê o Dockerfile e executa as instruções uma a uma. Cada instrução que altera arquivos gera uma **camada** da imagem, a mesma estrutura em camadas que você viu na [primeira aula](/dev-hub/cursos/docker/basico/imagens-containers-registry/).
+
+```bash
+docker build -t minha-api:1.0 .
+```
+
+- `-t minha-api:1.0` dá nome e tag à imagem;
+- o `.` no final é o **contexto de build**: a pasta cujos arquivos ficam disponíveis para o `COPY`. O Docker envia esse diretório ao builder antes de começar, e o `COPY` só enxerga o que está dentro dele.
+
+## A analogia: o caderno onde a receita é escrita
+
+Se a imagem é a receita, o Dockerfile é o **caderno onde você escreve a receita**, passo a passo: “parta desta massa pronta”, “trabalhe nesta bancada”, “coloque estes ingredientes”, “misture assim”, “na hora de servir, faça isto”. O `docker build` é quem segue o caderno e entrega a receita pronta, que depois vira quantos bolos (containers) você quiser.
+
+## As instruções essenciais
+
+| Instrução | O que faz | Na receita |
+|---|---|---|
+| `FROM` | Define a imagem base; é sempre a primeira instrução | “Parta desta massa pronta” |
+| `WORKDIR` | Define (e cria, se preciso) o diretório de trabalho das instruções seguintes e do container | “Trabalhe nesta bancada” |
+| `COPY` | Copia arquivos do contexto de build para dentro da imagem | “Coloque estes ingredientes” |
+| `RUN` | Executa um comando **durante o build**; o resultado fica gravado na imagem | “Faça isto durante o preparo” |
+| `ENV` | Define uma variável de ambiente para as instruções seguintes e para o container | “Lembre desta configuração” |
+| `EXPOSE` | **Documenta** a porta em que a aplicação ouve; não publica nada | “Aviso: sirva por esta porta” |
+| `CMD` | Define o comando padrão do processo principal, executado **quando o container inicia** | “Na hora de servir, faça isto” |
+
+### `RUN` e `CMD` não são a mesma coisa
+
+A confusão mais comum de quem começa:
+
+- `RUN npm install` roda **uma vez, no build**. As dependências instaladas ficam gravadas em uma camada da imagem.
+- `CMD ["node", "server.js"]` não roda nada no build. Ele só registra qual comando o container deve executar **toda vez que iniciar**.
+
+Um Dockerfile pode ter vários `RUN`, mas só o último `CMD` vale. E, como você viu na aula anterior, um comando passado no fim do `docker run` substitui o `CMD`.
+
+### Escreva o `CMD` na forma de lista
+
+O `CMD` aceita duas formas:
+
+```dockerfile
+CMD ["node", "server.js"]   # forma exec: o node é o processo principal
+CMD node server.js          # forma shell: vira /bin/sh -c "node server.js"
+```
+
+Prefira a forma exec, em lista JSON com aspas duplas. Na forma shell, o processo principal passa a ser um shell, que pode não repassar sinais à aplicação. O resultado é o `docker stop` esperando os 10 segundos inteiros e matando a aplicação com `SIGKILL`, sem chance de ela fechar conexões. Pelo mesmo motivo, evite `CMD ["npm", "start"]`: o npm vira um processo intermediário entre o Docker e a sua aplicação.
+
+## O diagrama: do Dockerfile ao container
+
+```text
+ sua máquina                         docker build -t minha-api:1.0 .
+┌──────────────────┐
+│ minha-api/       │   contexto    ┌─────────────────────────────────┐
+│ ├─ Dockerfile    │ ────────────▶ │ FROM node:24-alpine             │
+│ ├─ package.json  │               │ WORKDIR /app                    │
+│ └─ server.js     │               │ COPY . .        ← lê o contexto │
+└──────────────────┘               │ RUN npm install ← roda no build │
+                                   │ CMD [...]       ← só registra   │
+                                   └────────────────┬────────────────┘
+                                                    ▼
+                                         imagem minha-api:1.0
+                                                    │ docker run
+                                                    ▼
+                                  container: executa node server.js
+```
+
+## Na prática: uma API Node.js em container
+
+Crie esta estrutura:
+
+```text
+minha-api/
+├── Dockerfile
+├── package.json
+└── server.js
+```
+
+`server.js`:
+
+```js
+const express = require("express");
+
+const app = express();
+const porta = process.env.PORT || 3000;
+
+app.get("/", (req, res) => {
+  res.json({ mensagem: "API rodando no Docker!", versao: "1.0" });
+});
+
+const server = app.listen(porta, () => {
+  console.log(`Servidor ouvindo na porta ${porta}`);
+});
+
+// O docker stop envia SIGTERM. O processo principal de um container (PID 1)
+// ignora esse sinal se não houver um handler, então tratamos explicitamente.
+process.on("SIGTERM", () => {
+  console.log("SIGTERM recebido, encerrando");
+  server.close(() => process.exit(0));
+});
+```
+
+`package.json`:
+
+```json
+{
+  "name": "minha-api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
+```
+
+`Dockerfile`:
+
+```dockerfile
+# Imagem base: Node.js 24 (versão LTS) sobre Alpine Linux
+FROM node:24-alpine
+
+# Variável disponível no build (o npm não instala devDependencies) e no container
+ENV NODE_ENV=production
+
+# Diretório de trabalho dentro da imagem
+WORKDIR /app
+
+# Copia o projeto inteiro (o contexto de build) para /app
+COPY . .
+
+# Instala as dependências durante o build
+RUN npm install
+
+# Documenta a porta em que a aplicação ouve
+EXPOSE 3000
+
+# Processo principal do container, na forma exec
+CMD ["node", "server.js"]
+```
+
+Você não precisa de Node instalado na sua máquina: o `npm install` roda dentro do build, com o Node da imagem base. Na pasta `minha-api`, construa a imagem:
+
+```bash
+docker build -t minha-api:1.0 .
+```
+
+A saída mostra cada passo, algo parecido com:
+
+```text
+ => [internal] load build definition from Dockerfile
+ => [internal] load metadata for docker.io/library/node:24-alpine
+ => [1/4] FROM docker.io/library/node:24-alpine@sha256:…
+ => [internal] load build context
+ => [2/4] WORKDIR /app
+ => [3/4] COPY . .
+ => [4/4] RUN npm install
+ => exporting to image
+ => => naming to docker.io/library/minha-api:1.0
+```
+
+`ENV`, `EXPOSE` e `CMD` não aparecem como passos numerados porque só gravam metadados na imagem, sem gerar arquivos. Agora rode um container da imagem nova:
+
+```bash
+docker run -d --name api -p 127.0.0.1:3000:3000 minha-api:1.0
+
+curl http://localhost:3000
+# {"mensagem":"API rodando no Docker!","versao":"1.0"}
+
+docker logs api      # Servidor ouvindo na porta 3000
+docker stop api      # para em menos de um segundo, graças ao handler de SIGTERM
+docker rm api
+```
+
+Sem o handler de `SIGTERM` no `server.js`, o `docker stop` levaria 10 segundos. Outra saída, que funciona com qualquer stack, é rodar o container com `docker run --init`: o Docker coloca um processo mínimo como PID 1, que repassa os sinais à aplicação.
+
+<Evolucao
+  de="docker/basico/primeiros-comandos"
+  antes="docker run node:24-alpine node -e '…código em uma string…'"
+  agora="Dockerfile + docker build -t minha-api:1.0 . + docker run minha-api:1.0"
+>
+O ambiente deixa de ser um comando que cada pessoa digita e vira um arquivo versionado no Git, com o código em arquivos e as dependências instaladas na imagem. Qualquer máquina com Docker reconstrói exatamente o mesmo ambiente a partir do repositório.
+</Evolucao>
+
+<Callout tipo="atencao">
+Dentro do container, a aplicação precisa ouvir em **todas as interfaces** (`0.0.0.0`), não em `127.0.0.1`. O `localhost` do container é só dele, e o tráfego que o `-p` encaminha chega pela interface de rede do container. O Express já ouve em todas por padrão; em outros frameworks, às vezes é preciso configurar.
+</Callout>
+
+<Callout tipo="dica">
+O Alpine é uma distribuição mínima, o que deixa a imagem bem menor que a padrão (`node:24`, baseada em Debian). Ele usa a `musl` no lugar da `glibc`, e algumas dependências nativas podem dar trabalho para compilar. Se isso acontecer, troque para `node:24-slim`, um Debian enxuto. A escolha da imagem base é aprofundada no nível avançado.
+</Callout>
+
+## E em Python: uma API Flask
+
+A estrutura do Dockerfile é a mesma em qualquer stack. Muda a imagem base e o comando que instala as dependências.
+
+```text
+minha-api-py/
+├── Dockerfile
+├── app.py
+└── requirements.txt
+```
+
+`requirements.txt`:
+
+```text
+Flask>=3.1,<4
+```
+
+`app.py`:
+
+```python
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return {"mensagem": "API Flask rodando no Docker!"}
+
+
+if __name__ == "__main__":
+    # 0.0.0.0: o Flask ouve só em 127.0.0.1 por padrão, o que não funciona no container
+    app.run(host="0.0.0.0", port=5000)
+```
+
+`Dockerfile`:
+
+```dockerfile
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY . .
+
+# --no-cache-dir: não guarda o cache de downloads do pip dentro da imagem
+RUN pip install --no-cache-dir -r requirements.txt
+
+EXPOSE 5000
+
+CMD ["python", "app.py"]
+```
+
+```bash
+docker build -t minha-api-py:1.0 .
+docker run -d --init --name api-py -p 127.0.0.1:8000:5000 minha-api-py:1.0
+
+curl http://localhost:8000
+# {"mensagem":"API Flask rodando no Docker!"}
+
+docker rm -f api-py
+```
+
+Repare no `-p 127.0.0.1:8000:5000`: a porta do host não precisa ser igual à do container (e, no macOS, a 5000 costuma estar ocupada pelo AirPlay). O `--init` faz o `docker stop` funcionar sem esperar 10 segundos, já que este `app.py` não trata `SIGTERM`. O servidor embutido do Flask é só para desenvolvimento; em produção, o `CMD` usaria um servidor WSGI como o Gunicorn.
+
+Em outras stacks, a lógica se repete: Go parte de `golang`, Java de `eclipse-temurin` (com Maven ou Gradle no `RUN`), PHP de `php`, sempre com `FROM`, `WORKDIR`, `COPY`, `RUN` para as dependências e `CMD` para iniciar.
+
+<Callout tipo="atencao">
+Este Dockerfile funciona, mas tem dois problemas que você vai sentir logo. Qualquer mudança no código, até num comentário, faz o `npm install` (ou o `pip install`) rodar de novo do zero. E o `COPY . .` leva tudo o que estiver na pasta para a imagem, inclusive um `node_modules` local e um eventual `.env` com segredos. A [próxima aula](/dev-hub/cursos/docker/basico/camadas-cache-dockerignore/) resolve os dois.
+</Callout>
+
+## Resumo
+
+- O **Dockerfile** descreve, em ordem, como montar a imagem da sua aplicação; `docker build -t nome:tag .` executa essas instruções.
+- O `.` do build é o **contexto**: a pasta enviada ao builder, a única que o `COPY` enxerga.
+- `FROM`, `WORKDIR`, `COPY`, `RUN`, `ENV`, `EXPOSE` e `CMD` cobrem a maior parte dos Dockerfiles.
+- `RUN` executa no build e grava o resultado na imagem; `CMD` define o que roda quando o container inicia.
+- Use o `CMD` na forma exec (`["node", "server.js"]`) e trate `SIGTERM` (ou use `--init`) para o `docker stop` encerrar a aplicação direito.
+- `EXPOSE` só documenta a porta; quem publica é o `-p` do `docker run`. Dentro do container, a aplicação ouve em `0.0.0.0`.
+
+<Quiz
+  id="docker/basico/primeiro-dockerfile"
+  perguntas={[
+    {
+      enunciado: "Qual é a diferença entre RUN e CMD em um Dockerfile?",
+      alternativas: [
+        { texto: "RUN executa quando o container inicia; CMD executa durante o build.", explicacao: "Está invertido: o RUN é que roda no build, e o CMD só define o comando de inicialização." },
+        { texto: "RUN executa durante o build; CMD define o que roda ao iniciar o container.", correta: true, explicacao: "O resultado do RUN fica gravado na imagem. O CMD não executa nada no build: ele é registrado e usado em cada docker run." },
+        { texto: "Os dois rodam no build, mas o CMD também roda de novo a cada start.", explicacao: "O CMD não executa no build. Ele só registra o comando que o container vai rodar ao iniciar." },
+      ],
+    },
+    {
+      enunciado: "Por que preferir CMD [\"node\", \"server.js\"] a CMD node server.js?",
+      alternativas: [
+        { texto: "Porque a forma shell não funciona em imagens baseadas em Alpine.", explicacao: "Funciona: o Alpine tem /bin/sh. O problema da forma shell é outro: o shell fica entre o Docker e a aplicação." },
+        { texto: "Porque a forma em lista roda mais rápido por não carregar variáveis de ambiente.", explicacao: "As variáveis de ambiente do container estão disponíveis nas duas formas. A diferença é quem vira o processo principal." },
+        { texto: "Porque assim o node é o processo principal e recebe o SIGTERM do docker stop.", correta: true, explicacao: "Na forma shell, o processo principal é um /bin/sh, que pode não repassar o sinal, e o docker stop acaba matando a aplicação com SIGKILL." },
+      ],
+    },
+    {
+      enunciado: "No comando docker build -t minha-api:1.0 . o que significa o ponto no final?",
+      alternativas: [
+        { texto: "É o contexto de build: a pasta cujos arquivos o COPY pode usar.", correta: true, explicacao: "O Docker envia essa pasta ao builder, e o COPY só enxerga o que está dentro dela." },
+        { texto: "Indica que a imagem deve ser salva no diretório atual.", explicacao: "A imagem fica no armazenamento do Docker, não em uma pasta do projeto. O ponto é o contexto de build." },
+        { texto: "É o caminho do Dockerfile, que precisa estar na pasta atual.", explicacao: "Por padrão o Docker procura o Dockerfile no contexto, mas o ponto é o contexto em si. Um Dockerfile em outro lugar é indicado com -f." },
+      ],
+    },
+    {
+      enunciado: "O Dockerfile tem EXPOSE 3000 e você rodou docker run -d minha-api:1.0. Por que curl http://localhost:3000 falha?",
+      alternativas: [
+        { texto: "Porque o EXPOSE só funciona se a aplicação ouvir em 127.0.0.1.", explicacao: "É o contrário: dentro do container a aplicação deve ouvir em 0.0.0.0. E o EXPOSE não publica porta nenhuma." },
+        { texto: "Porque o EXPOSE só documenta a porta; faltou publicá-la com -p.", correta: true, explicacao: "Quem liga uma porta do host à do container é o -p, por exemplo -p 127.0.0.1:3000:3000." },
+        { texto: "Porque o container precisa de alguns minutos para abrir a porta.", explicacao: "O container sobe em instantes. Sem -p, a porta simplesmente não está publicada na sua máquina." },
+      ],
+    },
+  ]}
+/>

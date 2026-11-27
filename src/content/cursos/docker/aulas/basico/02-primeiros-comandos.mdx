@@ -1,0 +1,256 @@
+---
+titulo: "Primeiros comandos"
+resumo: "O ciclo de vida de um container e os comandos do dia a dia: rodar, publicar portas, ver logs, entrar no container, parar e limpar."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: subir um serviço sem instalar nada
+
+Você precisa de um nginx para testar uma configuração, de um Postgres para rodar a suíte de testes ou de um Node para experimentar algo rápido. Sem Docker, cada um é um instalador, um serviço que fica rodando na máquina e uma desinstalação que nunca é completa.
+
+Com Docker, cada um é um `docker run`, e removê-lo não deixa rastro. Para isso funcionar sem surpresas, você precisa entender o que acontece com um container entre o momento em que ele é criado e o momento em que é removido, e conhecer meia dúzia de comandos e flags.
+
+<Callout tipo="dica">
+Os comandos desta aula funcionam no bash (Linux, macOS ou WSL no Windows) e no PowerShell. A única diferença é a quebra de linha: onde o bash usa `\` no fim da linha, o PowerShell usa a crase (`` ` ``). Se preferir, escreva o comando em uma linha só.
+</Callout>
+
+## O conceito: o ciclo de vida de um container
+
+O `docker run` é um atalho para três passos:
+
+1. **pull**: se a imagem não existe localmente, baixa do registry;
+2. **create**: cria o container, com a camada gravável e a configuração (portas, nome, variáveis);
+3. **start**: inicia o **processo principal** do container, definido pela imagem (ou pelo comando que você passar no fim do `docker run`).
+
+A regra mais importante é esta: **o container vive enquanto o processo principal vive**. Quando o processo termina, por sucesso, erro ou `docker stop`, o container passa para o estado `exited`. Ele continua existindo, com a camada gravável, até ser removido.
+
+```bash
+docker run alpine echo oi
+docker ps       # não mostra nada: o echo terminou e o container parou
+docker ps -a    # mostra o container com STATUS "Exited (0)"
+```
+
+É por isso que um container de servidor (nginx, Postgres, sua API) fica de pé: o processo principal é um servidor que não termina sozinho.
+
+O `docker stop` pede educadamente que o processo encerre (envia o sinal `SIGTERM`) e espera até 10 segundos. Se o processo não terminar nesse prazo, o Docker o mata com `SIGKILL`. Esse detalhe volta na próxima aula, quando a aplicação for sua.
+
+## O diagrama: os estados de um container
+
+```text
+docker run ─────────────────────────────────────┐  (create + start de uma vez)
+                                                ▼
+docker create ──▶ created ── docker start ──▶ running
+                                                │   ▲
+                       docker stop, ou o        │   │ docker start
+                       processo principal       │   │
+                       terminou                 ▼   │
+                                              exited
+                                                │
+                                      docker rm │ (a camada gravável é apagada)
+                                                ▼
+                                            removido
+```
+
+Com a flag `--rm`, o Docker remove o container automaticamente quando ele sai do estado `running`, e o passo do `docker rm` deixa de ser necessário.
+
+## As flags do `docker run` que você vai usar sempre
+
+| Flag | O que faz | Exemplo |
+|---|---|---|
+| `-d` | Roda em segundo plano (*detached*) e devolve o terminal | `docker run -d nginx` |
+| `--name` | Dá um nome ao container, para usar nos outros comandos no lugar do ID | `--name web` |
+| `-p` | Publica uma porta do container em uma porta da sua máquina | `-p 127.0.0.1:8080:80` |
+| `--rm` | Remove o container automaticamente quando ele parar | `docker run --rm ...` |
+| `-e` | Define uma variável de ambiente dentro do container | `-e POSTGRES_PASSWORD=dev` |
+| `-it` | Modo interativo com terminal: mantém a entrada aberta (`-i`) e aloca um TTY (`-t`) | `docker run -it --rm node:24-alpine` |
+
+As flags vêm **antes** do nome da imagem. Tudo o que vem **depois** dele é o comando a executar dentro do container, que substitui o comando padrão da imagem.
+
+### Publicando portas com `-p`
+
+O container tem a própria interface de rede. Um servidor ouvindo na porta 80 dentro dele não aparece na sua máquina até você publicar a porta. O formato é `[ip:]porta_do_host:porta_do_container`:
+
+```text
+-p 127.0.0.1:8080:80
+   └───┬───┘ └┬─┘ └┬┘
+       │      │    └── porta em que o processo ouve DENTRO do container
+       │      └─────── porta que você acessa NA SUA MÁQUINA
+       └────────────── interface da sua máquina (opcional)
+```
+
+Sem o IP (`-p 8080:80`), o Docker publica a porta em **todas** as interfaces da máquina, e qualquer pessoa na mesma rede (o Wi-Fi do café, a rede do escritório) consegue acessar o serviço. No Linux, essas regras de rede passam por cima de firewalls como o `ufw`. Para desenvolvimento, publique em `127.0.0.1`, e o serviço fica acessível só a partir da sua máquina.
+
+<Callout tipo="nunca">
+Nunca publique a porta de um banco de dados sem o `127.0.0.1:` na sua máquina de desenvolvimento, e nunca use senhas como `dev` fora dela. Um Postgres com senha fraca exposto na rede é invadido em minutos por robôs que varrem a internet.
+</Callout>
+
+## Os comandos do dia a dia
+
+| Comando | O que faz |
+|---|---|
+| `docker ps` | Lista os containers em execução |
+| `docker ps -a` | Lista todos os containers, inclusive os parados |
+| `docker logs web` | Mostra a saída (stdout e stderr) do processo principal; `-f` acompanha em tempo real |
+| `docker exec -it web sh` | Abre um shell **dentro** de um container que já está rodando |
+| `docker stop web` | Para o container (`SIGTERM`, depois `SIGKILL` se ele não sair em 10 s) |
+| `docker start web` | Inicia de novo um container parado, com a mesma camada gravável |
+| `docker rm web` | Remove um container parado; `-f` para e remove de uma vez |
+| `docker image ls` | Lista as imagens locais (o mesmo que `docker images`) |
+| `docker pull nginx` | Baixa uma imagem sem criar container |
+| `docker rmi nginx` | Remove uma imagem local (o mesmo que `docker image rm`) |
+
+Onde está `web`, vale o nome ou o ID do container. O ID pode ser abreviado para os primeiros caracteres, desde que não haja ambiguidade.
+
+<Callout tipo="atencao">
+Use `sh` em vez de `bash` no `docker exec`. Imagens baseadas em Alpine (como `node:24-alpine`) não têm bash instalado, e muitas imagens mínimas também não. O `sh` existe em quase todas.
+</Callout>
+
+## Na prática
+
+### 1. Um nginx no navegador
+
+```bash
+docker run -d --name web -p 127.0.0.1:8080:80 nginx
+docker ps
+```
+
+Na coluna `PORTS` aparece `127.0.0.1:8080->80/tcp`. Abra `http://localhost:8080` no navegador, ou use o `curl`:
+
+```bash
+curl http://localhost:8080
+```
+
+Veja os logs de acesso. O `-f` acompanha em tempo real; recarregue a página algumas vezes e saia com `Ctrl+C`, o que encerra só o `logs`, não o container:
+
+```bash
+docker logs -f web
+```
+
+Entre no container e explore. Você está em outro sistema de arquivos, com outros processos:
+
+```bash
+docker exec -it web sh
+# dentro do container:
+cat /etc/os-release           # é um Debian, mesmo que sua máquina não seja
+ls /usr/share/nginx/html      # os arquivos que o nginx serve
+exit
+```
+
+Agora o ciclo de vida, na ordem do diagrama:
+
+```bash
+docker stop web      # running → exited
+docker ps -a         # web aparece com STATUS "Exited"
+docker start web     # exited → running, com as mesmas portas e o mesmo nome
+docker rm -f web     # para e remove
+```
+
+### 2. Um servidor Node sem instalar o Node
+
+O comando depois do nome da imagem substitui o padrão. Aqui o processo principal é um servidor HTTP de uma linha:
+
+```bash
+docker run -d --rm --name ola-node -p 127.0.0.1:3000:3000 node:24-alpine \
+  node -e 'require(`http`).createServer((req, res) => res.end(`Oi do container!\n`)).listen(3000)'
+
+curl http://localhost:3000    # Oi do container!
+docker stop ola-node          # com --rm, o container some ao parar
+```
+
+As crases no lugar das aspas dentro do JavaScript são propositais: assim o comando funciona igual no bash e no PowerShell, que trata aspas duplas internas de forma diferente.
+
+Na próxima aula esse servidor vira uma API de verdade, com código em arquivos e dependências, empacotada em uma imagem sua.
+
+Para um REPL interativo do Node 24, sem instalar nada:
+
+```bash
+docker run -it --rm node:24-alpine
+```
+
+Saia com `.exit` ou `Ctrl+D`. Sem o `-it`, o REPL não teria terminal nem entrada, terminaria na hora e o container pararia junto.
+
+### 3. O Postgres da ambientação, flag por flag
+
+Na [ambientação](/dev-hub/cursos/docker/ambientacao/) você viu este comando. Agora dá para ler cada parte:
+
+```bash
+docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 postgres:17
+```
+
+| Parte | Significado |
+|---|---|
+| `--rm` | Remove o container quando ele parar (e, com ele, os dados) |
+| `-d` | Roda em segundo plano |
+| `--name pg` | Permite usar `pg` nos outros comandos |
+| `-e POSTGRES_PASSWORD=dev` | Define a senha do usuário `postgres`; sem ela, a imagem oficial se recusa a iniciar |
+| `-p 127.0.0.1:5432:5432` | Publica a porta padrão do Postgres só para a sua máquina |
+| `postgres:17` | Imagem oficial do Postgres, tag `17` (a versão principal) |
+
+Espere alguns segundos para o banco terminar de iniciar (o `docker logs pg` mostra quando ele está pronto para aceitar conexões) e confira que ele responde, usando o `psql` que já vem dentro da imagem:
+
+```bash
+docker exec -it pg psql -U postgres -c 'select version();'
+docker stop pg
+```
+
+### Erros que você vai encontrar
+
+| Mensagem | Causa | Solução |
+|---|---|---|
+| `Conflict. The container name "/web" is already in use` | Já existe um container com esse nome, talvez parado | `docker rm -f web` ou outro `--name` |
+| `port is already allocated` ou `address already in use` | Outro container ou programa já usa essa porta do host | Troque a porta do host: `-p 127.0.0.1:8081:80` |
+| O container aparece como `Exited (1)` logo depois do `run` | O processo principal falhou ao iniciar | `docker logs <nome>` mostra o erro |
+| `conflict: unable to remove repository reference` no `docker rmi` | Algum container, mesmo parado, usa a imagem | Remova o container antes, ou force com `docker rmi -f` |
+
+<Callout tipo="dica">
+Containers parados se acumulam rápido. `docker ps -a` mostra quantos você tem, e `docker container prune` remove todos os parados de uma vez. A limpeza completa (imagens, volumes e cache de build) é assunto do nível avançado.
+</Callout>
+
+## Resumo
+
+- `docker run` = pull (se precisar) + create + start. O container vive enquanto o **processo principal** vive.
+- Estados: `created`, `running`, `exited` e removido. `docker stop` preserva o container; `docker rm` o apaga; `--rm` remove sozinho ao parar.
+- Flags essenciais: `-d`, `--name`, `-p`, `--rm`, `-e`, `-it`. Elas vêm antes da imagem; o que vem depois é o comando.
+- `-p 127.0.0.1:8080:80` liga a porta 8080 da sua máquina à porta 80 do container, acessível só localmente. Sem o IP, a porta fica aberta para a rede.
+- No dia a dia: `ps`, `logs -f`, `exec -it ... sh`, `stop`, `start`, `rm`, `image ls`, `rmi`.
+
+<Quiz
+  id="docker/basico/primeiros-comandos"
+  perguntas={[
+    {
+      enunciado: "No comando docker run -d -p 127.0.0.1:8080:80 nginx, o que faz a parte -p 127.0.0.1:8080:80?",
+      alternativas: [
+        { texto: "Publica a porta 8080 do container na porta 80 da sua máquina.", explicacao: "Está invertido: o primeiro número é a porta do host e o segundo, a do container." },
+        { texto: "Faz o nginx ouvir na porta 8080 em vez da 80 dentro do container.", explicacao: "O -p não muda a configuração do processo. O nginx continua ouvindo na 80; o Docker só encaminha o tráfego." },
+        { texto: "Liga a porta 8080 da sua máquina à 80 do container, só localmente.", correta: true, explicacao: "Formato ip:host:container. Com 127.0.0.1, só a sua máquina acessa; ninguém da rede alcança a porta." },
+      ],
+    },
+    {
+      enunciado: "Você rodou docker run alpine echo oi, viu o “oi” e o docker ps não mostra nenhum container. Por quê?",
+      alternativas: [
+        { texto: "O processo principal (echo) terminou, e o container parou junto.", correta: true, explicacao: "O container vive enquanto o processo principal vive. Ele aparece como Exited (0) no docker ps -a." },
+        { texto: "O container ainda está iniciando e aparece no docker ps em instantes.", explicacao: "Ele já rodou e terminou: o “oi” na tela é a prova. Sem --rm, ele continua lá, parado, visível no docker ps -a." },
+        { texto: "Faltou o -d; sem ele o Docker remove o container no final.", explicacao: "Sem -d o container só roda em primeiro plano. Ele parou porque o echo terminou, e quem remove ao parar é o --rm." },
+      ],
+    },
+    {
+      enunciado: "O container web (nginx) está rodando e você quer olhar os arquivos de configuração dele. Qual comando usar?",
+      alternativas: [
+        { texto: "docker run -it nginx sh", explicacao: "Isso cria um container novo a partir da imagem, sem nada do que aconteceu no web." },
+        { texto: "docker exec -it web sh", correta: true, explicacao: "O exec roda um processo extra dentro de um container que já está rodando, no mesmo sistema de arquivos." },
+        { texto: "docker attach web", explicacao: "O attach conecta o terminal ao processo principal (o nginx), não abre um shell. Um Ctrl+C ali pode até parar o container." },
+      ],
+    },
+    {
+      enunciado: "Ao rodar um segundo nginx com -p 127.0.0.1:8080:80, o Docker responde “port is already allocated”. Qual é a correção?",
+      alternativas: [
+        { texto: "Mudar a porta do container: -p 127.0.0.1:8080:81.", explicacao: "O conflito é na porta do host, que continua 8080. Além disso, o nginx não ouve na 81, então nada responderia." },
+        { texto: "Tirar o 127.0.0.1 para o Docker escolher outra interface.", explicacao: "Sem o IP, o Docker tenta usar a 8080 em todas as interfaces, incluindo a que já está ocupada, e ainda expõe o serviço na rede." },
+        { texto: "Usar outra porta do host: -p 127.0.0.1:8081:80.", correta: true, explicacao: "Cada porta do host só pode ser publicada uma vez. Dentro dos containers, os dois nginx podem usar a 80 sem conflito." },
+      ],
+    },
+  ]}
+/>

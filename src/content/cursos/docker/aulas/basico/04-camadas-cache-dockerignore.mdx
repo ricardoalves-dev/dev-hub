@@ -1,0 +1,283 @@
+---
+titulo: "Camadas, cache e .dockerignore"
+resumo: "Como o Docker reaproveita camadas entre builds, como ordenar o Dockerfile para o rebuild levar segundos e como o .dockerignore mantém lixo e segredos fora da imagem."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: todo rebuild começa do zero
+
+O Dockerfile da [aula anterior](/dev-hub/cursos/docker/basico/primeiro-dockerfile/) funciona, mas mude uma única linha do `server.js`, até um comentário, e rode o build de novo: o `npm install` executa outra vez, baixando e instalando todas as dependências. Com o Express são alguns segundos. Num projeto real, com centenas de pacotes, são minutos a cada alteração, no seu notebook e no CI.
+
+E tem um segundo problema, mais silencioso. O `COPY . .` copia **tudo** o que está na pasta: o `node_modules` que você instalou localmente (centenas de MB, compilado para o seu sistema operacional, não para o Linux do container), o histórico do `.git` e, pior, o `.env` com as suas credenciais. Tudo isso vai parar dentro da imagem, e qualquer pessoa que tiver acesso a ela consegue ler.
+
+## O conceito: camadas e cache de build
+
+Cada instrução do Dockerfile que altera arquivos (`FROM`, `COPY`, `RUN`, `WORKDIR`) gera uma **camada**. As outras (`ENV`, `EXPOSE`, `CMD`) só gravam metadados. As camadas são empilhadas na ordem do Dockerfile, e cada uma guarda apenas a diferença em relação à anterior.
+
+No build seguinte, o Docker percorre as instruções em ordem e, para cada uma, verifica se pode reaproveitar a camada que já tem em cache:
+
+- para `RUN`, `WORKDIR`, `ENV` e afins, a instrução precisa estar **idêntica** e todas as anteriores precisam ter vindo do cache;
+- para `COPY`, além disso, o **conteúdo** dos arquivos copiados precisa ser o mesmo (o Docker compara checksums, não datas de modificação).
+
+A regra que importa: **na primeira instrução que não pode usar o cache, ela e todas as seguintes são refeitas**. O cache é uma pilha; mexeu numa camada, tudo o que está em cima dela é reconstruído.
+
+Daí sai a estratégia: coloque **em cima** o que muda pouco e é caro (instalar dependências) e **embaixo** o que muda sempre e é barato (copiar o código).
+
+## A analogia: a cobertura do bolo
+
+Pense na receita como passos que o confeiteiro pode guardar prontos: a massa assada, o recheio, a cobertura. Se você muda só a cobertura, ele reaproveita a massa e o recheio que já fez. Mas se a receita mandar pôr a cobertura **antes** de assar a massa, qualquer ajuste na cobertura obriga a assar tudo de novo.
+
+No Dockerfile da aula anterior, o código (a cobertura, que muda toda hora) era copiado antes do `npm install` (a massa, que é demorada).
+
+## O diagrama: a ordem decide o que vai para o cache
+
+Você alterou só o `server.js`. Veja o que cada ordem faz no rebuild:
+
+```text
+ANTES (aula anterior)
+  FROM node:24-alpine                       cache
+  WORKDIR /app                              cache
+  COPY . .                                  REFEITA  ← o server.js mudou
+  RUN npm install                           REFEITA  ← e tudo o que vem depois também
+
+DEPOIS (esta aula)
+  FROM node:24-alpine                       cache
+  WORKDIR /app                              cache
+  COPY package.json package-lock.json ./    cache    ← os manifestos não mudaram
+  RUN npm ci                                cache    ← a instalação vem do cache
+  COPY . .                                  REFEITA  ← só uma cópia de poucos KB
+```
+
+## Na prática
+
+### 1. Veja as camadas da imagem
+
+Com a imagem `minha-api:1.0` da aula anterior:
+
+```bash
+docker history minha-api:1.0
+```
+
+Cada linha é uma camada ou um metadado, da mais recente (no topo) à mais antiga. Os IDs, as datas e os tamanhos variam, mas o formato é este:
+
+```text
+IMAGE          CREATED         CREATED BY                              SIZE
+3f1c…          2 minutes ago   CMD ["node" "server.js"]                0B
+<missing>      2 minutes ago   EXPOSE map[3000/tcp:{}]                 0B
+<missing>      2 minutes ago   RUN /bin/sh -c npm install # buildkit   …MB
+<missing>      2 minutes ago   COPY . . # buildkit                     …kB
+<missing>      2 minutes ago   WORKDIR /app                            0B
+<missing>      2 minutes ago   ENV NODE_ENV=production                 0B
+<missing>      …               (camadas da imagem node:24-alpine)      …
+```
+
+As linhas de `0B` são metadados. O `<missing>` só indica que aquela camada não tem um ID de imagem próprio no seu disco, o que é normal.
+
+### 2. Gere o lockfile
+
+Para a camada de dependências ficar estável, a lista do que instalar precisa ser exata. O `package.json` aceita faixas (`^5.1.0`); o `package-lock.json` fixa a versão de cada pacote, inclusive das dependências das dependências. É ele que garante que o build de hoje e o de daqui a um mês instalam exatamente o mesmo, e ele vai para o Git.
+
+Se você tem Node instalado, gere o lockfile como em qualquer projeto:
+
+```bash
+npm install
+```
+
+Sem Node na máquina, use um container que enxergue a pasta atual:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app node:24-alpine npm install --package-lock-only
+```
+
+No PowerShell, troque `"$PWD"` por `"${PWD}"`. O `-v` monta a pasta do projeto dentro do container, assunto do nível médio, e o `--package-lock-only` gera só o `package-lock.json`, sem criar `node_modules`. No Linux, o arquivo é criado com dono `root`; um `sudo chown $USER package-lock.json` resolve.
+
+### 3. Reordene o Dockerfile
+
+```dockerfile
+FROM node:24-alpine
+
+ENV NODE_ENV=production
+
+WORKDIR /app
+
+# 1. Só os manifestos de dependências: esta camada muda raramente
+COPY package.json package-lock.json ./
+
+# 2. Instala exatamente o que está no lockfile
+RUN npm ci
+
+# 3. O código, que muda o tempo todo, vem por último
+COPY . .
+
+EXPOSE 3000
+
+CMD ["node", "server.js"]
+```
+
+O `npm ci` é o `npm install` feito para builds: instala exatamente as versões do `package-lock.json`, falha se ele estiver ausente ou não bater com o `package.json` e nunca o altera. O `COPY` lista os dois arquivos explicitamente, então o build falha com uma mensagem clara se você esquecer o lockfile.
+
+### 4. Crie o `.dockerignore`
+
+Na raiz do projeto, ao lado do Dockerfile, crie o `.dockerignore`. A sintaxe é parecida com a do `.gitignore`: o que casar com estes padrões fica **fora do contexto de build**, e o `COPY . .` nem chega a vê-lo.
+
+```text
+# Dependências: são instaladas dentro da imagem pelo npm ci
+node_modules
+npm-debug.log*
+
+# Git e arquivos gerados localmente
+.git
+*.log
+coverage
+
+# Segredos e configuração local: nunca vão para a imagem
+.env
+.env.*
+!.env.example
+
+# Arquivos do próprio Docker, que não precisam estar dentro da imagem
+Dockerfile
+.dockerignore
+```
+
+O `!.env.example` reinclui o arquivo de exemplo, que não tem segredos e documenta as variáveis esperadas. O Dockerfile e o `.dockerignore` continuam sendo usados pelo build mesmo listados aqui; eles só não são copiados para a imagem.
+
+### 5. Veja o cache funcionando
+
+Construa a nova versão:
+
+```bash
+docker build -t minha-api:1.1 .
+```
+
+Agora altere a mensagem no `server.js` (por exemplo, `versao: "1.1"`) e construa de novo. A saída mostra o que veio do cache:
+
+```text
+ => [1/5] FROM docker.io/library/node:24-alpine@sha256:…
+ => CACHED [2/5] WORKDIR /app
+ => CACHED [3/5] COPY package.json package-lock.json ./
+ => CACHED [4/5] RUN npm ci
+ => [5/5] COPY . .
+```
+
+O `npm ci` não rodou: só a cópia do código foi refeita. Se você adicionar uma dependência, o `package.json` e o lockfile mudam, o passo 3 perde o cache e o `npm ci` roda de novo, que é exatamente quando ele precisa rodar.
+
+Repare também na linha `load build context` do início do build: sem `node_modules` e `.git`, o contexto enviado ao builder cai de dezenas ou centenas de MB para poucos KB.
+
+```bash
+docker run -d --name api -p 127.0.0.1:3000:3000 minha-api:1.1
+curl http://localhost:3000
+docker rm -f api
+```
+
+<Evolucao
+  de="docker/basico/primeiro-dockerfile"
+  antes="COPY . . → RUN npm install, sem .dockerignore"
+  agora="COPY package.json package-lock.json ./ → RUN npm ci → COPY . ., com .dockerignore"
+>
+Uma mudança no código deixa de reinstalar as dependências: o rebuild passa a refazer só a cópia do código e cai de minutos para segundos em projetos grandes. O `npm ci` com lockfile instala sempre as mesmas versões, e o `.dockerignore` mantém fora da imagem o `node_modules` local, o histórico do Git e o `.env` com segredos.
+</Evolucao>
+
+<Callout tipo="nunca">
+Nunca copie um segredo para a imagem achando que pode apagá-lo depois. Camadas só acumulam: um `RUN rm .env` cria uma camada nova que esconde o arquivo, mas ele continua inteiro na camada do `COPY`, e qualquer pessoa com acesso à imagem consegue extraí-lo. O `.dockerignore` impede que o arquivo entre; o jeito certo de passar segredos é visto nos níveis seguintes.
+</Callout>
+
+### O mesmo em Python e em outras stacks
+
+A estratégia é a mesma em qualquer linguagem: primeiro o manifesto de dependências, depois a instalação, por último o código.
+
+```dockerfile
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 5000
+
+CMD ["python", "app.py"]
+```
+
+No `.dockerignore` de um projeto Python entram `__pycache__`, `*.pyc`, `.venv`, `.git` e `.env`. Em outras stacks, o par manifesto e instalação muda de nome:
+
+| Stack | Copie primeiro | Depois rode |
+|---|---|---|
+| Go | `go.mod` e `go.sum` | `go mod download` |
+| Java (Maven) | `pom.xml` | `mvn dependency:go-offline` |
+| PHP | `composer.json` e `composer.lock` | `composer install --no-dev` |
+
+<Callout tipo="dica">
+O cache de um `RUN` depende só do texto da instrução, não do que acontece fora do build. Um `RUN` que baixa algo da internet fica em cache mesmo que o arquivo remoto mude. Para forçar um build do zero, use `docker build --no-cache`; para buscar uma versão nova da imagem base, `docker build --pull`.
+</Callout>
+
+## Resumo
+
+- Cada instrução que altera arquivos gera uma camada; `docker history` mostra as camadas e o tamanho de cada uma.
+- O cache é reaproveitado instrução por instrução. Na primeira que muda (texto da instrução ou conteúdo copiado), ela e todas as seguintes são refeitas.
+- Ordene do que muda pouco para o que muda sempre: manifesto de dependências, instalação e só então o código.
+- `npm ci` com `package-lock.json` versionado instala sempre as mesmas versões.
+- O `.dockerignore` tira do contexto de build o `node_modules`, o `.git` e o `.env`. Um segredo que entrou numa camada não sai mais, nem com `rm`.
+
+## Retrospectiva do nível básico
+
+**O que você domina agora:**
+
+- Distinguir imagem, container e registry, ler o nome completo de uma imagem e saber quando uma tag não basta e é preciso o digest.
+- Subir, inspecionar, entrar, parar e remover containers, publicando portas só para a sua máquina.
+- Escrever o Dockerfile de uma API Node.js ou Python, construir a imagem e rodá-la, com o `docker stop` encerrando a aplicação direito.
+- Ordenar o Dockerfile para aproveitar o cache e manter lixo e segredos fora da imagem com o `.dockerignore`.
+
+**O que o nível médio vai melhorar:**
+
+- Hoje, um `docker rm` leva os dados junto. Com **volumes**, o banco sobrevive ao container.
+- Hoje, cada container é uma ilha. Com **networks**, a API encontra o banco pelo nome do serviço.
+- Hoje, subir API e banco exige vários `docker run` cheios de flags. Com o **Docker Compose**, a stack inteira fica descrita em um `compose.yaml` e sobe com `docker compose up`.
+- Hoje, a configuração vai em `-e` na linha de comando. Com **variáveis de ambiente** em um `.env` fora do Git, ela sai dos comandos e do histórico do terminal.
+- Hoje, nada impede a API de subir antes de o banco estar pronto. Com **healthcheck** e `depends_on`, a ordem de inicialização fica garantida.
+
+Depois disso, o nível avançado deixa a imagem enxuta e segura para produção: tags fixas, usuário não root, multi-stage build e limpeza de recursos.
+
+<Quiz
+  id="docker/basico/camadas-cache-dockerignore"
+  perguntas={[
+    {
+      enunciado: "Por que o Dockerfile copia o package.json e o package-lock.json antes de copiar o restante do código?",
+      alternativas: [
+        { texto: "Porque o npm ci precisa rodar antes de existir qualquer código na imagem.", explicacao: "O npm ci funciona com ou sem o código presente. A ordem existe por causa do cache de camadas." },
+        { texto: "Porque o COPY . . ignora arquivos .json quando há um .dockerignore.", explicacao: "O .dockerignore só ignora o que estiver listado nele, e os manifestos não estão. A ordem é por causa do cache." },
+        { texto: "Para o npm ci só rodar de novo quando os manifestos mudarem.", correta: true, explicacao: "Mudanças no código invalidam só o último COPY. A camada do npm ci continua no cache enquanto os manifestos forem os mesmos." },
+      ],
+    },
+    {
+      enunciado: "Com o Dockerfile reordenado desta aula, você altera só o server.js e roda o build. O que é refeito?",
+      alternativas: [
+        { texto: "Apenas o COPY . . e o que vem depois dele.", correta: true, explicacao: "As camadas anteriores não mudaram e vêm do cache. A primeira que muda é o COPY . ., e só ela e as seguintes são refeitas." },
+        { texto: "Todas as camadas, porque um arquivo do projeto mudou.", explicacao: "O cache é verificado instrução por instrução. Só a partir da primeira que muda é que tudo é refeito." },
+        { texto: "O npm ci e o COPY . ., porque o código faz parte das dependências.", explicacao: "O COPY dos manifestos não mudou, então a camada do npm ci vem do cache. Só o último COPY é refeito." },
+      ],
+    },
+    {
+      enunciado: "Para que serve o arquivo .dockerignore?",
+      alternativas: [
+        { texto: "Para listar as camadas que o Docker não deve guardar em cache.", explicacao: "O .dockerignore não controla o cache de camadas. Para ignorar o cache existe o docker build --no-cache." },
+        { texto: "Para tirar arquivos como node_modules e .env do contexto de build.", correta: true, explicacao: "O que casa com os padrões nem chega ao builder, então o COPY . . não consegue levar esses arquivos para a imagem." },
+        { texto: "Para impedir que o Git versione os arquivos gerados pelo Docker.", explicacao: "Isso é papel do .gitignore. O .dockerignore só afeta o que é enviado ao build." },
+      ],
+    },
+    {
+      enunciado: "Um Dockerfile faz COPY . . (sem .dockerignore) e, logo depois, RUN rm -f .env. O .env com as credenciais está protegido?",
+      alternativas: [
+        { texto: "Não: ele segue inteiro na camada do COPY e pode ser extraído.", correta: true, explicacao: "Camadas só acumulam. O rm cria uma camada nova que esconde o arquivo, mas não apaga a anterior." },
+        { texto: "Sim: o rm apaga o arquivo antes de a imagem ser enviada ao registry.", explicacao: "O push envia todas as camadas, inclusive a do COPY, onde o .env está inteiro." },
+        { texto: "Sim, desde que o container rode com um usuário que não seja root.", explicacao: "O usuário do container não muda o que está gravado nas camadas. Quem tem a imagem lê o arquivo direto delas." },
+      ],
+    },
+  ]}
+/>

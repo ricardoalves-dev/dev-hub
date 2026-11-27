@@ -1,0 +1,196 @@
+---
+titulo: "Imagens, containers e registry"
+resumo: "Os três conceitos sobre os quais todo o Docker é construído: a imagem imutável, o container que roda a partir dela e o registry que distribui imagens."
+duracao: "20 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: três palavras que parecem a mesma coisa
+
+Na [ambientação](/dev-hub/cursos/docker/ambientacao/) você viu que o Docker empacota, executa e distribui aplicações. Na prática, quem está começando costuma misturar os termos: “apaguei o container e perdi a imagem?”, “por que minha alteração dentro do container sumiu?”, “de onde veio esse `nginx` que eu nunca instalei?”.
+
+Essas dúvidas somem quando três conceitos ficam claros: **imagem**, **container** e **registry**. Todo comando que você vai usar daqui em diante age sobre um deles.
+
+## O conceito
+
+### Imagem: o pacote imutável
+
+Uma imagem é um pacote **somente leitura** com tudo de que a aplicação precisa para rodar:
+
+- um sistema de arquivos base (Debian, Alpine, Ubuntu…), sem kernel próprio;
+- o runtime e as bibliotecas (Node.js, Python, `openssl`…);
+- o código da aplicação;
+- metadados, como o comando padrão de inicialização, variáveis de ambiente e a porta documentada.
+
+A imagem é formada por **camadas** empilhadas, cada uma com as mudanças de um passo da construção. Elas são somente leitura e reaproveitadas entre imagens: se duas imagens partem da mesma base, a base é baixada e guardada uma vez só. Na [última aula do nível](/dev-hub/cursos/docker/basico/camadas-cache-dockerignore/) você vai tirar proveito disso para acelerar o build.
+
+Você não edita uma imagem. Para mudar algo, constrói uma **nova** imagem, normalmente com outra tag de versão.
+
+### Container: a imagem em execução
+
+Um container é uma **instância** de uma imagem rodando como processo isolado. Ao criar um container, o Docker põe uma **camada gravável** fina por cima das camadas da imagem. Tudo o que o processo escreve no disco (logs, uploads, arquivos temporários) vai para essa camada.
+
+Consequências práticas:
+
+- Da mesma imagem saem quantos containers você quiser, cada um com a sua camada gravável e sem interferir nos outros.
+- Parar um container (`docker stop`) **preserva** a camada gravável. Removê-lo (`docker rm`) a **apaga**, e a imagem continua intacta.
+- Um container novo criado da mesma imagem começa sempre do estado original da imagem.
+
+### Registry: onde as imagens moram
+
+Um registry é um servidor que armazena e distribui imagens. O mais conhecido é o [Docker Hub](https://hub.docker.com/), o padrão do Docker, mas existem outros: GitHub Container Registry (`ghcr.io`), Amazon ECR, Google Artifact Registry, Azure Container Registry e registries privados da sua empresa.
+
+O nome completo de uma imagem diz de onde ela vem:
+
+```text
+ghcr.io/minha-empresa/api:2.3.1
+└──┬──┘ └─────┬─────┘ └┬┘ └─┬─┘
+registry   namespace  repo  tag
+```
+
+Quando você omite partes do nome, o Docker completa com os padrões: `nginx` é, na verdade, `docker.io/library/nginx:latest`. O namespace `library` é o das **imagens oficiais** do Docker Hub, mantidas pelo Docker em parceria com os projetos (nginx, node, python, postgres…).
+
+<Callout tipo="atencao">
+`latest` é só o nome da tag usada quando você não informa nenhuma. Ela não garante a versão mais recente e pode apontar para outra versão amanhã. Em projetos, fixe a versão (`node:24-alpine`, `postgres:17`). Tags e versões fixas são aprofundadas no nível avançado.
+</Callout>
+
+Uma tag é um rótulo móvel: o mantenedor pode publicar uma imagem nova sob a mesma tag. Já o **digest** (`nginx@sha256:…`) identifica o conteúdo exato e nunca muda. É ele que garante que duas máquinas estão rodando os mesmos bytes.
+
+## A analogia: receita, bolo e biblioteca de receitas
+
+- A **imagem** é a **receita** de um bolo: descreve ingredientes e modo de preparo, mas não é o bolo. E uma receita publicada não se altera; se você muda algo, é uma nova edição.
+- O **container** é o **bolo** feito a partir da receita. Da mesma receita saem vários bolos independentes. Se você queimar um, a receita continua intacta, e o próximo bolo sai como manda a receita.
+- O **registry** é a **biblioteca de receitas**. Você pega emprestada uma receita pronta (`docker pull`) ou publica a sua para outras pessoas usarem (`docker push`).
+
+A analogia tem um limite: o bolo é “assado” no momento em que o container é criado, e o que acontece com ele depois (a camada gravável) fica só nele.
+
+## O diagrama: o fluxo completo
+
+```text
+   Dockerfile
+       │ docker build
+       ▼
+┌──────────────┐    docker push    ┌────────────────┐
+│    IMAGEM    │ ────────────────▶ │    REGISTRY    │
+│  (camadas    │                   │  (Docker Hub,  │
+│   somente    │ ◀──────────────── │  ghcr.io, ECR) │
+│   leitura)   │    docker pull    └────────────────┘
+└──────────────┘
+       │ docker run (um container por execução)
+       ├────────────▶ container A ─ camada gravável própria
+       ├────────────▶ container B ─ camada gravável própria
+       └────────────▶ container C ─ camada gravável própria
+```
+
+E dentro de cada container:
+
+```text
+┌───────────────────────────────┐
+│  camada gravável              │  ← criada no docker run, apagada no docker rm
+╞═══════════════════════════════╡
+│  camada: código da aplicação  │
+├───────────────────────────────┤  ← camadas da imagem: somente leitura,
+│  camada: dependências         │     compartilhadas por todos os containers
+├───────────────────────────────┤     criados a partir dela
+│  camada: imagem base          │
+└───────────────────────────────┘
+```
+
+Nesta aula as imagens vêm prontas do registry. O `docker build`, que cria imagens a partir de um `Dockerfile`, é o assunto da [terceira aula](/dev-hub/cursos/docker/basico/primeiro-dockerfile/).
+
+## Na prática: uma imagem, dois containers
+
+Baixe a imagem oficial do nginx e veja-a na lista de imagens locais:
+
+```bash
+docker pull nginx
+docker image ls nginx
+```
+
+A saída do `pull` mostra cada camada sendo baixada (`Pull complete`) e termina com o digest da imagem. Agora crie dois containers a partir dela. O `-d` roda em segundo plano e o `--name` dá um nome a cada container; os detalhes ficam para a próxima aula.
+
+```bash
+docker run -d --name bolo1 nginx
+docker run -d --name bolo2 nginx
+docker ps
+```
+
+Os dois aparecem como `Up`, com a mesma imagem. Altere a página inicial **só** no `bolo1`:
+
+```bash
+docker exec bolo1 sh -c 'echo bolo 1 foi alterado > /usr/share/nginx/html/index.html'
+
+docker exec bolo1 cat /usr/share/nginx/html/index.html   # bolo 1 foi alterado
+docker exec bolo2 cat /usr/share/nginx/html/index.html   # a página padrão do nginx
+```
+
+A alteração foi para a camada gravável do `bolo1`, e o `bolo2` não foi afetado. Agora remova o `bolo1` e crie outro com o mesmo nome:
+
+```bash
+docker rm -f bolo1
+docker run -d --name bolo1 nginx
+docker exec bolo1 cat /usr/share/nginx/html/index.html   # a página padrão de novo
+```
+
+O container novo começou do estado da imagem, que nunca mudou. Para terminar, limpe tudo:
+
+```bash
+docker rm -f bolo1 bolo2
+docker image ls nginx   # a imagem continua aqui, pronta para novos containers
+```
+
+<Callout tipo="nunca">
+Não guarde nada importante na camada gravável. Dados de banco, uploads e qualquer coisa que precise sobreviver ao container vão para um **volume**, assunto do nível médio. Corrigir uma configuração “na mão” dentro de um container em execução também não é solução: o próximo container criado da imagem não terá a correção. O certo é mudar a imagem.
+</Callout>
+
+<Callout tipo="dica">
+O Docker Hub limita a quantidade de downloads anônimos por endereço IP. Se você vir um erro de *rate limit* (comum em redes compartilhadas e no CI), crie uma conta gratuita e rode `docker login`, o que aumenta o limite.
+</Callout>
+
+## Resumo
+
+- **Imagem**: pacote imutável e em camadas com sistema de arquivos base, runtime, dependências, código e metadados. Para mudar, constrói-se uma nova.
+- **Container**: instância em execução de uma imagem, com uma camada gravável própria. `docker stop` preserva essa camada; `docker rm` a apaga, sem afetar a imagem.
+- **Registry**: servidor que armazena e distribui imagens. O nome `registry/namespace/repo:tag` diz de onde a imagem vem; `nginx` é `docker.io/library/nginx:latest`.
+- A tag é um rótulo móvel; o digest (`@sha256:…`) identifica o conteúdo exato.
+- Fluxo: `docker build` cria a imagem, `docker push` e `docker pull` a movem entre máquina e registry, `docker run` cria containers a partir dela.
+
+<Quiz
+  id="docker/basico/imagens-containers-registry"
+  perguntas={[
+    {
+      enunciado: "Você alterou um arquivo de configuração dentro de um container em execução, rodou docker rm e criou outro container da mesma imagem. O que acontece com a alteração?",
+      alternativas: [
+        { texto: "Ela continua lá, porque foi gravada na imagem quando o container rodou.", explicacao: "Containers nunca alteram a imagem: ela é somente leitura. A alteração estava na camada gravável do container." },
+        { texto: "Ela se perde: estava na camada gravável do container removido.", correta: true, explicacao: "O docker rm apaga a camada gravável. O container novo parte do estado original da imagem." },
+        { texto: "Ela só se perde se a imagem for baixada de novo com docker pull.", explicacao: "O pull não tem relação com isso. A alteração já tinha sumido no docker rm, junto com a camada gravável." },
+      ],
+    },
+    {
+      enunciado: "A que imagem o nome nginx se refere quando usado em um docker run?",
+      alternativas: [
+        { texto: "À imagem docker.io/library/nginx:latest, a oficial do Docker Hub.", correta: true, explicacao: "Sem registry, namespace e tag, o Docker completa com docker.io, library e latest." },
+        { texto: "Ao nginx instalado no sistema operacional da sua máquina.", explicacao: "O Docker não usa programas instalados no host. Ele procura a imagem localmente e, se não achar, baixa do registry." },
+        { texto: "À versão mais recente do nginx publicada em qualquer registry.", explicacao: "O registry padrão é só o Docker Hub, e latest é apenas o nome da tag padrão, sem garantia de ser a versão mais nova." },
+      ],
+    },
+    {
+      enunciado: "Você parou um container com docker stop. O que aconteceu com os arquivos que ele tinha escrito?",
+      alternativas: [
+        { texto: "Foram apagados, como acontece sempre que o processo termina.", explicacao: "Parar não apaga a camada gravável. Ela só é removida com docker rm (ou se o container foi criado com --rm)." },
+        { texto: "Foram salvos em uma nova versão da imagem automaticamente.", explicacao: "O Docker não cria imagens sozinho a partir de containers. A imagem continua a mesma." },
+        { texto: "Continuam na camada gravável e voltam com docker start.", correta: true, explicacao: "Um container parado mantém a camada gravável. Ela só é apagada quando o container é removido." },
+      ],
+    },
+    {
+      enunciado: "Duas máquinas rodam node:24-alpine e você quer garantir que é exatamente a mesma imagem. O que garante isso?",
+      alternativas: [
+        { texto: "O digest da imagem, no formato sha256:… que o pull mostra.", correta: true, explicacao: "O digest é calculado a partir do conteúdo. Mesmo digest significa os mesmos bytes." },
+        { texto: "O nome da tag, já que tags não podem ser republicadas.", explicacao: "Tags são móveis: o mantenedor pode publicar uma imagem nova sob a mesma tag a qualquer momento." },
+        { texto: "A data em que cada máquina fez o docker pull da imagem.", explicacao: "Duas máquinas podem baixar no mesmo dia e, ainda assim, receber imagens diferentes se a tag mudou entre um download e outro." },
+      ],
+    },
+  ]}
+/>
