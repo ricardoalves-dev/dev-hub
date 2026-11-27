@@ -4,6 +4,9 @@ resumo: "O problema do “na minha máquina funciona”, o que é um container, 
 duracao: "15 min"
 ---
 
+import Callout from "../../../../components/Callout.astro";
+import Quiz from "../../../../components/Quiz.astro";
+
 ## O problema: “na minha máquina funciona”
 
 Você escreve uma API em Node.js 24, roda os testes e está tudo verde. Um colega clona o repositório, mas a máquina dele está no Node.js 22, e uma dependência nativa não compila. No servidor de homologação alguém instalou o Node.js 20 há dois anos e nunca mais mexeu, então a aplicação sobe mas quebra em produção de um jeito que ninguém consegue reproduzir localmente.
@@ -48,8 +51,8 @@ O Docker aplica a mesma ideia ao software. Seu notebook, o CI, o servidor do cli
 
 ┌───────────┐ ┌───────────┐            ┌───────────┐ ┌───────────┐
 │    App    │ │    App    │            │    App    │ │    App    │
-│ Bibliotec.│ │ Bibliotec.│            │ Bibliotec.│ │ Bibliotec.│  ← MBs cada
-│ SO convid.│ │ SO convid.│ ← GBs cada └───────────┘ └───────────┘
+│   Libs    │ │   Libs    │            │   Libs    │ │   Libs    │  ← MBs cada
+│ SO guest  │ │ SO guest  │ ← GBs cada └───────────┘ └───────────┘
 │ (kernel)  │ │ (kernel)  │            ┌─────────────────────────┐
 └───────────┘ └───────────┘            │      Docker Engine      │
 ┌─────────────────────────┐            ├─────────────────────────┤
@@ -70,7 +73,7 @@ Na prática, isso significa:
 | O que é isolado | Uma máquina inteira, com kernel próprio | Um processo (ou grupo de processos) |
 | Tamanho típico | Gigabytes | Megabytes a poucas centenas de MB |
 | Tempo para subir | Dezenas de segundos a minutos | Geralmente menos de um segundo |
-| Densidade | Algumas por servidor | Dezenas ou centenas por servidor |
+| Densidade | Dezenas por servidor | Centenas por servidor |
 | Isolamento | Mais forte (kernel separado) | Mais fraco (kernel compartilhado) |
 
 Containers não substituem VMs em todos os casos. Na nuvem, é comum que eles rodem **dentro** de VMs. A vantagem do container é empacotar e subir a aplicação de forma leve e rápida, enquanto a VM continua sendo o limite de segurança mais forte.
@@ -91,10 +94,14 @@ Como o container usa o kernel do host, um container Linux precisa de um kernel L
 Um exemplo concreto: para ter um Postgres 17 rodando na sua máquina, sem instalar nada além do Docker, basta um comando.
 
 ```bash
-docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:17
+docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 postgres:17
 ```
 
-Quando terminar, `docker stop pg` para e remove o container. Se outro projeto precisar do Postgres 15, ele roda em paralelo em outra porta. Cada flag desse comando é explicada no nível básico.
+Quando terminar, `docker stop pg` para e remove o container. O `127.0.0.1:` na porta deixa o banco acessível só a partir da sua máquina, não da rede. Se outro projeto precisar do Postgres 15, ele roda em paralelo em outra porta. Cada flag desse comando é explicada no nível básico.
+
+<Callout tipo="atencao">
+Este Postgres guarda os dados dentro do próprio container. Como o container é removido ao parar, **os dados somem junto**. Para mantê-los é preciso um *volume*, assunto do nível médio.
+</Callout>
 
 “Funciona igual em qualquer lugar” tem uma ressalva: a imagem precisa ter sido construída para a arquitetura do processador (`amd64` ou `arm64`, como nos Macs com Apple Silicon). As imagens oficiais publicam as duas, e o assunto volta no nível avançado.
 
@@ -105,3 +112,35 @@ Quando terminar, `docker stop pg` para e remove o container. Se outro projeto pr
 - Como o container de navio, o pacote é padronizado: quem o executa não precisa saber o que tem dentro.
 - A VM virtualiza o hardware e traz um kernel próprio. O container isola processos e compartilha o kernel do host, por isso é muito mais leve e rápido.
 - O ambiente vira código (`Dockerfile`, `compose.yaml`), versionado e revisado como o resto do projeto.
+
+## Quiz
+
+<Quiz
+  id="docker/ambientacao"
+  perguntas={[
+    {
+      enunciado: "Qual é a diferença entre uma imagem e um container?",
+      alternativas: [
+        { texto: "A imagem é o modelo imutável (a “receita”); o container é uma instância em execução criada a partir dela.", correta: true, explicacao: "É isso: a mesma imagem pode gerar vários containers independentes." },
+        { texto: "São dois nomes para a mesma coisa.", explicacao: "Não. A imagem é um artefato parado; o container é o processo em execução criado a partir dela." },
+        { texto: "O container é o arquivo que se envia ao registry; a imagem é o processo em execução.", explicacao: "Está invertido: o que vai para o registry é a imagem." },
+      ],
+    },
+    {
+      enunciado: "Por que containers costumam ser mais leves que máquinas virtuais?",
+      alternativas: [
+        { texto: "Porque compartilham o kernel do host, sem precisar de um sistema operacional completo próprio.", correta: true, explicacao: "Isolam processos em vez de virtualizar hardware, por isso são menores e sobem mais rápido." },
+        { texto: "Porque o Docker comprime a aplicação até ocupar poucos megabytes.", explicacao: "O tamanho menor vem da ausência de um SO completo, não de compressão mágica." },
+        { texto: "Porque containers não têm isolamento nenhum.", explicacao: "Têm isolamento de processos, sistema de arquivos e rede, só que mais fraco que o de uma VM." },
+      ],
+    },
+    {
+      enunciado: "Qual destes problemas o Docker NÃO resolve diretamente?",
+      alternativas: [
+        { texto: "Dois projetos que exigem versões diferentes do Postgres na mesma máquina.", explicacao: "Resolve: cada um roda no seu container, sem conflito." },
+        { texto: "Bugs de lógica no código da aplicação.", correta: true, explicacao: "O Docker garante um ambiente consistente, mas um bug roda igualmente bem em qualquer lugar. Ele é infraestrutura, não mágica." },
+        { texto: "Setup de ambiente diferente em cada máquina do time.", explicacao: "Resolve: o ambiente fica descrito em um Dockerfile versionado no Git." },
+      ],
+    },
+  ]}
+/>
