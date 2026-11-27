@@ -1,0 +1,380 @@
+---
+titulo: "Multi-stage build: compilar num estágio, rodar em outro"
+resumo: "Leve a API para TypeScript e separe o build do runtime: um estágio com compilador e devDependencies, outro só com o JavaScript compilado e as dependências de produção."
+duracao: "35 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: a imagem leva a obra junto com a casa
+
+Até aqui a `minha-api` era JavaScript puro: o que você escrevia era o que o Node executava. Projetos reais quase sempre têm um passo de **build** antes de rodar: compilar TypeScript, empacotar um front-end, gerar código a partir de um schema. E o build precisa de ferramentas que a aplicação em execução não usa: o compilador, os tipos, às vezes um bundler, linters e frameworks de teste, tudo nas `devDependencies`.
+
+Com um Dockerfile de um estágio só, a conta não fecha. Para compilar, você precisa instalar as `devDependencies`; depois de compilar, elas ficam na imagem, junto com o código-fonte TypeScript que ninguém mais vai ler:
+
+```dockerfile
+FROM node:24.11.1-alpine3.22
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci                  # instala TUDO, inclusive o compilador
+COPY . .
+RUN npm run build           # gera dist/
+USER node
+CMD ["node", "dist/server.js"]
+```
+
+Funciona, e a imagem final carrega o TypeScript, os tipos, o `src/` e qualquer outra ferramenta de desenvolvimento. Cada pacote a mais é peso em cada `pull` e, pior, mais código com possíveis vulnerabilidades rodando em produção sem nenhuma utilidade. Dá para remover as `devDependencies` depois do build, mas, como você viu nas aulas de camadas, apagar num `RUN` seguinte não tira nada das camadas anteriores.
+
+## O conceito: vários `FROM`, uma imagem final
+
+Um Dockerfile pode ter vários `FROM`. Cada um começa um **estágio** novo, do zero, com a própria imagem base. Os estágios podem receber nomes (`FROM … AS build`), e um estágio pode copiar arquivos de outro com `COPY --from=<estágio>`.
+
+A imagem final é **só o último estágio** (ou o que você escolher com `--target`). Tudo o que existiu nos estágios anteriores, e não foi copiado explicitamente para o último, é descartado: compilador, `devDependencies`, código-fonte, caches.
+
+Três propriedades tornam isso poderoso:
+
+- **O que não é copiado não existe.** Em vez de lembrar de apagar o que sobra, você escolhe o que entra na imagem final.
+- **Cada estágio tem o próprio cache.** Uma mudança no código refaz o build, mas a camada de dependências de produção continua em cache.
+- **Estágios independentes rodam em paralelo.** O BuildKit monta um grafo e executa ao mesmo tempo os estágios que não dependem um do outro.
+
+## A analogia: a obra e a casa entregue
+
+Para construir uma casa, a obra precisa de andaimes, betoneira, ferramentas e sobras de material. Quando a casa é entregue, nada disso vai junto: o morador recebe só a casa pronta, com as chaves.
+
+O estágio de build é a obra. O estágio final é a casa entregue. O `COPY --from=build` é a lista do que passa de uma para a outra: os cômodos prontos (o `dist/`), não o andaime.
+
+## O diagrama: três estágios, uma imagem
+
+```text
+ estágio build                          estágio prod-deps
+ ┌───────────────────────────────┐      ┌───────────────────────────────┐
+ │ node:24…-alpine               │      │ node:24…-alpine               │
+ │ npm ci          (todas deps)  │      │ npm ci --omit=dev             │
+ │ src/*.ts  ──tsc──▶  dist/*.js │      │ node_modules (só produção)    │
+ └───────────────┬───────────────┘      └───────────────┬───────────────┘
+                 │ COPY --from=build /app/dist          │ COPY --from=prod-deps /app/node_modules
+                 ▼                                      ▼
+           ┌───────────────────────────────────────────────────┐
+           │ estágio runtime  (a imagem final)                 │
+           │ node:24…-alpine + package.json + dist/ +          │
+           │ node_modules de produção, USER node               │
+           └───────────────────────────────────────────────────┘
+   descartados: TypeScript, tipos, tsx, src/, caches do npm
+```
+
+## Na prática
+
+### 1. A API em TypeScript
+
+Na pasta `minha-api`, a estrutura passa a ser:
+
+```text
+minha-api/
+├── .dockerignore
+├── .env
+├── .env.example
+├── .gitignore
+├── compose.yaml
+├── compose.dev.yaml        # o da aula de Compose; a próxima aula o reescreve
+├── Dockerfile
+├── package.json
+├── package-lock.json
+├── secrets/db_password.txt
+├── src/
+│   └── server.ts
+└── tsconfig.json
+```
+
+O `package.json` ganha o script de build e as `devDependencies`, e o `"type": "module"` faz o Node tratar os arquivos `.js` como módulos ES:
+
+```json
+{
+  "name": "minha-api",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsx watch src/server.ts"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
+```
+
+O `tsx` é usado no desenvolvimento, assunto da [próxima aula](/dev-hub/cursos/docker/avancado/arg-env-dev-e-prod/). O `tsconfig.json` compila de `src/` para `dist/`:
+
+```json
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "rootDir": "src",
+    "outDir": "dist",
+    "strict": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+```
+
+Mova o `server.js` para `src/server.ts`, com os tipos e os `import` no lugar dos `require`:
+
+```ts
+import { readFileSync } from "node:fs";
+import express from "express";
+import pg from "pg";
+
+const app = express();
+const porta = Number(process.env.PORT ?? 3000);
+
+// A senha vem do secret do Compose; host, usuário e banco, de PGHOST, PGUSER e PGDATABASE
+const arquivoSenha = process.env.DB_PASSWORD_FILE;
+if (!arquivoSenha) throw new Error("Defina DB_PASSWORD_FILE");
+
+const pool = new pg.Pool({ password: readFileSync(arquivoSenha, "utf8").trim() });
+pool.on("error", (err) => console.error("Erro em conexão ociosa:", err.message));
+
+app.get("/", (_req, res) => {
+  res.json({ mensagem: "API rodando no Docker!", versao: "3.0" });
+});
+
+app.get("/visitas", async (_req, res) => {
+  await pool.query("INSERT INTO visitas DEFAULT VALUES");
+  const { rows } = await pool.query<{ total: number }>(
+    "SELECT count(*)::int AS total FROM visitas",
+  );
+  res.json({ visitas: rows[0].total });
+});
+
+app.get("/health", async (_req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({ status: "ok" });
+  } catch {
+    res.status(503).json({ status: "indisponivel" });
+  }
+});
+
+// "Migration" mínima, antes de aceitar requisições (top-level await, válido em módulos ES)
+await pool.query(
+  "CREATE TABLE IF NOT EXISTS visitas (id serial PRIMARY KEY, em timestamptz NOT NULL DEFAULT now())",
+);
+
+const server = app.listen(porta, () => {
+  console.log(`Servidor ouvindo na porta ${porta}`);
+});
+
+process.on("SIGTERM", () => {
+  console.log("SIGTERM recebido, encerrando");
+  server.close(() => pool.end().then(() => process.exit(0)));
+});
+```
+
+O `pg` é um pacote CommonJS; o `import pg from "pg"` seguido de `pg.Pool` é a forma que funciona em qualquer versão dele a partir de um módulo ES. Atualize o lockfile, como no básico, com a imagem fixada:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app node:24.11.1-alpine3.22 npm install --package-lock-only
+```
+
+E acrescente ao `.dockerignore` a pasta `dist`, para um build feito na sua máquina nunca ir parar no contexto:
+
+```text
+# Saída do build: é gerada dentro da imagem
+dist
+```
+
+### 2. O Dockerfile multi-stage
+
+```dockerfile
+# syntax=docker/dockerfile:1
+
+# ---------- build: compila o TypeScript ----------
+FROM node:24.11.1-alpine3.22 AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+# Sem NODE_ENV=production aqui: o build precisa das devDependencies
+RUN npm ci
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# ---------- prod-deps: só as dependências de produção ----------
+FROM node:24.11.1-alpine3.22 AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+# ---------- runtime: a imagem final ----------
+FROM node:24.11.1-alpine3.22 AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+# O package.json fica: é ele que diz ao Node que dist/*.js são módulos ES
+COPY package.json ./
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+USER node
+EXPOSE 3000
+CMD ["node", "dist/server.js"]
+```
+
+Cada estágio aplica o que você já aprendeu:
+
+- **`build`** copia os manifestos antes do código, como na aula de cache, e só copia o que o compilador precisa (`tsconfig.json` e `src/`). Repare que não há `COPY . .`.
+- **`prod-deps`** instala as dependências sem as de desenvolvimento. Ele não depende do `build`, então o BuildKit roda os dois em paralelo, e uma mudança no código não invalida o cache dele.
+- **`runtime`** parte de uma imagem limpa e recebe só três coisas: o `package.json`, as dependências de produção e o `dist/`. Roda como `node`, como na aula anterior.
+
+Construa e rode a stack:
+
+```bash
+docker compose up -d --build
+curl http://localhost:3000/visitas
+docker compose exec api ls /app
+```
+
+```text
+dist          node_modules  package.json
+```
+
+Nada de `src/`, `tsconfig.json` ou TypeScript. Confira que o compilador ficou mesmo para trás:
+
+```bash
+docker compose exec api ls node_modules/typescript
+```
+
+```text
+ls: node_modules/typescript: No such file or directory
+```
+
+O TypeScript, o `tsx` e os tipos são `devDependencies`: existiram só no estágio `build`.
+
+### 3. Compare os tamanhos
+
+Construa também a versão de um estágio só, a do início da aula, salva como `Dockerfile.um-estagio`, e compare:
+
+```bash
+docker build -f Dockerfile.um-estagio -t minha-api:um-estagio .
+docker build -t minha-api:multi-stage .
+docker image ls minha-api
+```
+
+```text
+REPOSITORY   TAG           IMAGE ID       CREATED          SIZE
+minha-api    multi-stage   7d2a…          10 seconds ago   ≈ 170MB
+minha-api    um-estagio    41fe…          40 seconds ago   ≈ 210MB
+```
+
+Os valores são aproximados. Neste exemplo a diferença é pequena porque as `devDependencies` são só o TypeScript, o `tsx` e alguns tipos, e quase todo o tamanho é do próprio Node no Alpine. Num projeto real, com framework de testes, linter, ferramentas de build e geradores de código, as `devDependencies` costumam pesar centenas de MB, e a versão de um estágio pode chegar perto dos 800 MB, enquanto a de runtime continua perto dos mesmos 170 MB.
+
+<Evolucao
+  de="docker/basico/camadas-cache-dockerignore"
+  antes="Um estágio só: npm ci com devDependencies, código-fonte e compilador na imagem final (num projeto real, algo perto de 800 MB)"
+  agora="Estágios build, prod-deps e runtime: a imagem final leva só dist/, package.json e as dependências de produção (≈ 170 MB, quase tudo o próprio Node)"
+>
+A imagem final deixa de carregar o que só o build usa, e o tamanho para de crescer junto com as ferramentas de desenvolvimento. Menos pacotes também significa menos vulnerabilidades para corrigir em produção e um `pull` mais rápido em cada deploy. O cache continua funcionando por estágio: mudar o código refaz só a compilação e a cópia do `dist/`.
+</Evolucao>
+
+Remova as imagens de teste com `docker image rm minha-api:um-estagio minha-api:multi-stage`.
+
+### 4. Ferramentas do dia a dia com estágios
+
+**Construir só até um estágio.** Para depurar o build, pare no estágio que interessa e entre nele:
+
+```bash
+docker build --target build -t minha-api:debug-build .
+docker run --rm -it minha-api:debug-build sh
+```
+
+Lá dentro estão o `src/`, o `dist/` e todas as dependências, do jeito que o compilador os deixou. A próxima aula usa o `--target` para algo maior: um estágio de desenvolvimento no mesmo Dockerfile.
+
+**Cache do npm entre builds.** Quando o lockfile muda, o `npm ci` baixa tudo de novo. Um *cache mount* do BuildKit mantém o cache do npm entre builds, sem que ele entre na imagem:
+
+```dockerfile
+RUN --mount=type=cache,target=/root/.npm npm ci
+```
+
+Use nos dois estágios que rodam `npm ci`. O ganho aparece justamente quando a camada de dependências perde o cache.
+
+**Copiar de uma imagem, não só de um estágio.** O `--from` aceita também o nome de uma imagem qualquer, como `COPY --from=busybox:1.37 /bin/wget /usr/local/bin/wget`. É útil para trazer um único binário sem herdar a imagem inteira.
+
+<Callout tipo="atencao">
+`COPY --from` copia exatamente o caminho que você pedir, do estado final daquele estágio. Se o `npm run build` gerar a saída em outra pasta (`build/` em vez de `dist/`, por exemplo), o `COPY --from=build /app/dist` falha com `not found`. Confira o `outDir` do `tsconfig.json`, ou a configuração do seu bundler, antes de culpar o Docker.
+</Callout>
+
+### O mesmo padrão em outras stacks
+
+Em linguagens compiladas, o ganho é ainda maior, porque o runtime nem precisa do compilador da linguagem. Um serviço em Go pode terminar numa imagem de poucos MB:
+
+```dockerfile
+FROM golang:1.25 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/api .
+
+# distroless: sem shell e sem gerenciador de pacotes; a tag nonroot já roda como usuário comum
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/api /api
+ENTRYPOINT ["/api"]
+```
+
+Em Python, o estágio de build cria um ambiente virtual (`python -m venv /opt/venv`), instala nele as dependências, inclusive as que precisam de compilador, e o estágio final, `python:3.13-slim`, recebe só a pasta `/opt/venv` com `COPY --from=build /opt/venv /opt/venv`. Em Java, o build roda o Maven ou o Gradle numa imagem com JDK, e o runtime parte de uma imagem só com JRE, recebendo o `.jar`.
+
+## Resumo
+
+- Cada `FROM` começa um estágio novo; `AS nome` o identifica e `COPY --from=nome` traz arquivos dele.
+- A imagem final é o último estágio. O que não foi copiado para ele, como compilador, `devDependencies` e código-fonte, é descartado.
+- Para Node com TypeScript: `build` (todas as dependências e `tsc`), `prod-deps` (`npm ci --omit=dev`) e `runtime` (`package.json`, `node_modules` de produção e `dist/`, como `USER node`).
+- Estágios independentes rodam em paralelo e têm cache próprio. `--target` para num estágio intermediário; `--mount=type=cache` guarda o cache do gerenciador de pacotes entre builds.
+- O ganho de tamanho cresce com o projeto; o ganho de segurança vale sempre.
+
+<Quiz
+  id="docker/avancado/multi-stage-build"
+  perguntas={[
+    {
+      enunciado: "Num Dockerfile com os estágios build, prod-deps e runtime, nessa ordem, o que vai para a imagem gerada pelo docker build?",
+      alternativas: [
+        { texto: "As camadas dos três estágios, empilhadas na ordem do Dockerfile.", explicacao: "Os estágios não se empilham. Cada FROM começa do zero, e só o último estágio vira a imagem." },
+        { texto: "Só o estágio runtime, com o que ele copiou dos outros.", correta: true, explicacao: "O resto é descartado. Por isso o compilador e as devDependencies do estágio build não chegam à imagem final." },
+        { texto: "O estágio build inteiro, porque é nele que o código foi compilado.", explicacao: "O estágio build só é usado como origem do COPY --from. A imagem final é o último estágio, a não ser que se use --target." },
+      ],
+    },
+    {
+      enunciado: "Por que o estágio runtime copia o package.json, se as dependências já vêm prontas do prod-deps?",
+      alternativas: [
+        { texto: "Porque o node exige um package.json para iniciar qualquer script.", explicacao: "O node roda um arquivo .js sem package.json. Aqui ele é necessário por um campo específico: o type." },
+        { texto: "Porque o COPY --from não funciona sem o package.json no destino.", explicacao: "O COPY --from copia qualquer caminho, sem pré-requisitos. O motivo está em como o Node interpreta o dist/." },
+        { texto: "Porque o type: module dele faz o Node tratar dist/*.js como módulos ES.", correta: true, explicacao: "Sem ele, o Node trataria os arquivos como CommonJS, e os import do código compilado falhariam na inicialização." },
+      ],
+    },
+    {
+      enunciado: "Você alterou só o src/server.ts e reconstruiu. O que acontece com o estágio prod-deps?",
+      alternativas: [
+        { texto: "Vem inteiro do cache, porque não depende do código-fonte.", correta: true, explicacao: "Ele só copia os manifestos e roda npm ci --omit=dev. Como os manifestos não mudaram, nada nele é refeito." },
+        { texto: "É refeito, porque qualquer mudança invalida todos os estágios.", explicacao: "O cache é por instrução e por estágio. O prod-deps nunca copia o src/, então nada nele mudou." },
+        { texto: "É refeito, porque o runtime copia arquivos dele depois do build.", explicacao: "O runtime ser refeito não afeta o cache do prod-deps: o COPY --from só lê o resultado, que continua em cache." },
+      ],
+    },
+    {
+      enunciado: "O build falha em COPY --from=build /app/dist ./dist com not found. Qual é a causa mais provável?",
+      alternativas: [
+        { texto: "O estágio build roda depois do runtime, então o dist/ ainda não existe.", explicacao: "O BuildKit resolve as dependências: um estágio usado no COPY --from sempre termina antes. A pasta é que não está onde se esperava." },
+        { texto: "O .dockerignore lista dist, então o COPY --from não enxerga a pasta.", explicacao: "O .dockerignore só filtra o contexto enviado da sua máquina. Arquivos gerados dentro de um estágio não passam por ele." },
+        { texto: "A compilação gerou a saída em outra pasta, diferente de /app/dist.", correta: true, explicacao: "O COPY --from copia o caminho exato. Confira o outDir do tsconfig.json ou a configuração do seu bundler." },
+      ],
+    },
+  ]}
+/>

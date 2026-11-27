@@ -1,0 +1,271 @@
+---
+titulo: "Imagens enxutas e tags fixas"
+resumo: "Por que node:latest e até node:24-alpine mudam sem aviso, como escolher entre a imagem completa, slim e alpine, fixar a versão com tag exata ou digest e lidar com amd64 e arm64."
+duracao: "30 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: o mesmo Dockerfile, outra imagem
+
+Muito Dockerfile de tutorial começa assim:
+
+```dockerfile
+FROM node:latest
+```
+
+Hoje o `latest` aponta para uma versão do Node; daqui a alguns meses, para a próxima versão principal. O Dockerfile não mudou uma vírgula, mas o build de segunda-feira sai com outro Node, outra versão do npm e outro sistema operacional por baixo. Quando algo quebra, ninguém consegue dizer o que mudou, porque nada no repositório mudou.
+
+Neste curso você usa `node:24-alpine` desde o [primeiro Dockerfile](/dev-hub/cursos/docker/basico/primeiro-dockerfile/), o que já é bem melhor: a versão principal do Node está fixa. Mas essa tag também se move. Ela é republicada a cada versão nova do Node 24 (`24.11.0`, `24.11.1`…) e a cada versão nova do Alpine. Dois devs que construíram a mesma imagem com um mês de diferença podem estar rodando bytes diferentes.
+
+E tem o tamanho. Troque o `FROM` da sua API por `node:latest` e construa: a imagem passa de 1 GB, quase tudo ferramentas de compilação e bibliotecas que a sua API nunca usa. Cada deploy baixa isso, cada registry guarda isso, e cada pacote a mais é uma vulnerabilidade em potencial para os scanners de segurança apontarem.
+
+## O conceito: duas decisões no `FROM`
+
+A linha `FROM` concentra duas escolhas independentes:
+
+1. **Qual variante da imagem base.** As imagens oficiais publicam o mesmo runtime sobre bases diferentes:
+
+| Variante | Base | Tamanho aproximado (`node:24-*`) | Quando usar |
+|---|---|---|---|
+| `node:24` | Debian completo, com compiladores, `git`, `curl` e muito mais | ≈ 1,1 GB | Estágios de build que compilam dependências nativas; quase nunca na imagem final |
+| `node:24-slim` | Debian enxuto, com a `glibc` | ≈ 230 MB | A escolha segura quando o Alpine dá problema |
+| `node:24-alpine` | Alpine Linux, com a `musl` | ≈ 165 MB | O padrão deste curso; ótimo para a maioria das APIs |
+
+Os tamanhos são aproximados: são os descomprimidos, como o `docker image ls` costuma mostrar, e variam com a versão e a arquitetura. O Docker Hub mostra o tamanho **comprimido**, bem menor, que é o que trafega no `pull`.
+
+2. **Quão fixa é a versão.** Do mais móvel ao totalmente fixo:
+
+| Referência | O que fica fixo | O que ainda muda |
+|---|---|---|
+| `node:latest` | Nada | Tudo, inclusive a versão principal do Node |
+| `node:24-alpine` | A versão principal do Node e a variante | A patch do Node e a versão do Alpine |
+| `node:24.11.1-alpine3.22` | A versão exata do Node e do Alpine | Reconstruções da mesma versão, com correções de segurança dos pacotes do sistema |
+| `node:24.11.1-alpine3.22@sha256:…` | Os bytes exatos | Nada; só muda quando você troca o digest |
+
+Não existe resposta única. O que não pode acontecer é a versão mudar **sem você decidir**. Uma tag exata faz o build ser reproduzível, e a atualização vira um commit, que passa por code review e pelo CI, em vez de uma surpresa.
+
+## A analogia: a receita com a marca do ingrediente
+
+“Farinha de trigo” numa receita é o `latest`: cada mercado entrega uma coisa, e o bolo sai diferente a cada compra. “Farinha de trigo tipo 1” é o `24-alpine`: bem melhor, mas a marca e o lote ainda variam. “Farinha da marca X, tipo 1, pacote de 1 kg” é a tag exata. E o digest é o número do lote impresso na embalagem: garante que é exatamente aquele saco.
+
+A escolha da variante é outra decisão: comprar a farinha num saco de 25 kg (a imagem completa) quando o bolo usa 500 g só ocupa espaço na despensa.
+
+## O diagrama: uma tag, várias imagens no tempo
+
+```text
+                 janeiro                    março                     maio
+node:latest      ──▶ Node 24 / Debian 12    ──▶ Node 24 / Debian 13   ──▶ Node 26 / Debian 13
+node:24-alpine   ──▶ 24.11.0 / Alpine 3.22  ──▶ 24.11.1 / Alpine 3.22 ──▶ 24.12.0 / Alpine 3.23
+node:24.11.1-alpine3.22                     ──▶ 24.11.1 / Alpine 3.22 ──▶ 24.11.1 / Alpine 3.22
+...@sha256:3f1c…                            ──▶ exatamente os mesmos bytes, para sempre
+```
+
+As datas e versões são ilustrativas; o que importa é quem se move e quem fica parado.
+
+## Na prática
+
+### 1. Descubra o que uma tag é hoje
+
+Antes de fixar uma versão, pergunte à própria imagem qual ela é:
+
+```bash
+docker run --rm node:24-alpine node --version
+docker run --rm node:24-alpine cat /etc/alpine-release
+```
+
+```text
+v24.11.1
+3.22.2
+```
+
+Os números da sua saída provavelmente são outros. É com eles que você monta a tag exata: `node:24.11.1-alpine3.22`. A página da imagem no Docker Hub lista todas as tags disponíveis, se preferir conferir por lá.
+
+### 2. Compare as variantes
+
+```bash
+docker pull node:24
+docker pull node:24-slim
+docker pull node:24-alpine
+docker image ls node
+```
+
+```text
+REPOSITORY   TAG         IMAGE ID       CREATED       SIZE
+node         24          5b1e…          2 weeks ago   1.12GB
+node         24-slim     9c4d…          2 weeks ago   231MB
+node         24-alpine   0a7f…          2 weeks ago   165MB
+```
+
+Os valores são aproximados e variam com o tempo. Com o *containerd image store*, padrão nas instalações recentes do Docker Desktop, a listagem tem colunas um pouco diferentes e mostra também o tamanho comprimido; a proporção entre as três é a mesma.
+
+Para comparar com a sua API, troque temporariamente o `FROM` do seu Dockerfile por `node:24`, construa com `docker build -t minha-api:teste-completa .` e liste com `docker image ls minha-api`: a diferença para a versão Alpine é quase toda a da tabela acima. Depois, volte o `FROM` e remova a imagem de teste com `docker image rm minha-api:teste-completa`.
+
+<Callout tipo="atencao">
+O Alpine usa a `musl` no lugar da `glibc`. Para JavaScript puro, isso não faz diferença, mas dependências com binários nativos (como `sharp`, `bcrypt` ou alguns drivers de banco) podem não ter versão pronta para a `musl` e precisar compilar no build, ou se comportar diferente. Se uma dependência der trabalho, troque para `slim` em vez de lutar com o Alpine. Em Python, o efeito é ainda mais comum: muitos pacotes publicam *wheels* prontos só para a `glibc`, e no Alpine o `pip` passa a compilar tudo. Por isso o curso usa `python:3.13-slim`.
+</Callout>
+
+### 3. Fixe a versão no Dockerfile
+
+Com os números do passo 1, atualize o `FROM` da `minha-api`:
+
+```dockerfile
+# Node e Alpine em versões exatas: o build de hoje e o de daqui a seis meses saem iguais
+FROM node:24.11.1-alpine3.22
+
+ENV NODE_ENV=production
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY . .
+
+EXPOSE 3000
+
+CMD ["node", "server.js"]
+```
+
+A versão `24.11.1` é um exemplo. Use a patch mais recente do Node 24 que o passo 1 mostrar para você: fixar uma versão antiga de propósito é trocar um problema (builds imprevisíveis) por outro (correções de segurança que nunca chegam).
+
+<Evolucao
+  de="docker/basico/primeiro-dockerfile"
+  antes="FROM node:24-alpine, uma tag que se move a cada release do Node e do Alpine (ou, pior, FROM node:latest)"
+  agora="FROM node:24.11.1-alpine3.22, tag exata de uma variante escolhida de propósito"
+>
+O build fica reproduzível: a mesma versão do repositório gera a mesma imagem hoje e daqui a seis meses, e uma atualização do Node vira um commit revisável em vez de uma surpresa. Em relação a um `FROM node:latest`, a imagem da API também cai de mais de 1 GB para perto de 170 MB, com menos pacotes para baixar e para conter vulnerabilidades.
+</Evolucao>
+
+### 4. Vá até o digest, quando precisar de garantia total
+
+Uma tag exata ainda pode ser **republicada**: os mantenedores reconstroem a mesma versão para incluir correções de pacotes do sistema. Normalmente isso é bom. Quando você precisa da garantia de que nenhum byte mudou (um ambiente regulado, a investigação de um bug, um build auditável), fixe o digest:
+
+```bash
+docker buildx imagetools inspect node:24.11.1-alpine3.22
+```
+
+```text
+Name:      docker.io/library/node:24.11.1-alpine3.22
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:3f1c…
+
+Manifests:
+  Name:      docker.io/library/node:24.11.1-alpine3.22@sha256:9ab2…
+  MediaType: application/vnd.oci.image.manifest.v1+json
+  Platform:  linux/amd64
+
+  Name:      docker.io/library/node:24.11.1-alpine3.22@sha256:c47e…
+  MediaType: application/vnd.oci.image.manifest.v1+json
+  Platform:  linux/arm64/v8
+  …
+```
+
+Copie o `Digest` do topo, o da linha `MediaType: …image.index…`, e coloque-o depois da tag:
+
+```dockerfile
+FROM node:24.11.1-alpine3.22@sha256:3f1c…
+```
+
+Troque o `3f1c…` pelo digest completo que o comando mostrou para você. Com tag e digest juntos, quem manda é o digest; a tag fica como documentação para quem lê. O preço é que atualizar passa a ser trabalho manual. Ferramentas como o Dependabot e o Renovate abrem pull requests sozinhas quando sai uma versão ou um digest novo, e isso vale para tags exatas também.
+
+<Callout tipo="dica">
+Para o banco, a regra mínima é fixar a **versão principal** (`postgres:17`), porque é ela que define o formato dos dados no volume: um `postgres:latest` que vira a versão 18 numa manhã qualquer não sobe sobre um volume da 17. As patches (`17.6`, `17.7`…) são correções que você quer receber; fixá-las também deixa o ambiente reproduzível, desde que alguém as atualize. O curso mantém `postgres:17` para simplificar.
+</Callout>
+
+### 5. Dê versões às suas próprias imagens
+
+A mesma lógica vale para o que você publica. Uma imagem `minha-api:latest` no registry não diz qual código está rodando em produção. Marque cada build com uma versão e, de preferência, com o commit:
+
+```bash
+docker build -t minha-api:3.0.0 -t minha-api:$(git rev-parse --short HEAD) .
+docker image ls minha-api
+```
+
+As duas tags apontam para a mesma imagem (o mesmo `IMAGE ID`). A subexpressão `$(git rev-parse --short HEAD)` funciona igual no bash e no PowerShell. No deploy, use a tag com a versão ou o commit, nunca `latest`; assim, voltar para a versão anterior é trocar uma tag.
+
+### 6. Uma tag, várias arquiteturas: amd64 e arm64
+
+A saída do `imagetools inspect` mostrou algo que você ainda não tinha visto: uma tag não aponta para uma imagem, mas para um **índice** (*image index*), uma lista com uma imagem por plataforma. Quando você faz `pull`, o Docker escolhe sozinho a da arquitetura da sua máquina. É por isso que o mesmo `node:24-alpine` funciona num notebook Intel e num Mac com Apple Silicon.
+
+```text
+node:24.11.1-alpine3.22  ──▶  índice  sha256:3f1c…   ← o digest que você fixou
+                                ├─ linux/amd64     sha256:9ab2…
+                                ├─ linux/arm64/v8  sha256:c47e…
+                                └─ …outras plataformas
+```
+
+Fixar o digest do **índice** mantém essa escolha automática. Se você copiar o digest de uma das imagens de dentro do índice, fixa também a arquitetura, e o mesmo Dockerfile deixa de funcionar na máquina de quem usa a outra.
+
+As **suas** imagens, por padrão, são construídas só para a arquitetura da máquina que fez o build. O problema clássico: alguém constrói num Mac com Apple Silicon (`arm64`), publica, e o servidor (`amd64`) não consegue rodar:
+
+```text
+exec /usr/local/bin/docker-entrypoint.sh: exec format error
+```
+
+O `buildx` resolve isso com `--platform`. Para construir uma imagem `amd64` numa máquina `arm64`:
+
+```bash
+docker buildx build --platform linux/amd64 -t minha-api:3.0.0-amd64 .
+```
+
+E para publicar uma imagem multi-plataforma, com as duas arquiteturas sob a mesma tag:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t registry.exemplo.com/minha-api:3.0.0 --push .
+```
+
+Troque `registry.exemplo.com` pelo seu registry (no Docker Hub, `seu-usuario/minha-api:3.0.0`). Três detalhes práticos:
+
+- A arquitetura que não é a da sua máquina é construída por **emulação** (QEMU). O Docker Desktop já vem com ela; no Linux, a documentação do Docker mostra como instalá-la. Funciona, mas é bem mais lenta, principalmente em passos pesados como um `npm ci` que compila dependências nativas.
+- Um build multi-plataforma precisa de um builder que suporte isso. O Docker Desktop com o *containerd image store* já suporta; se o comando reclamar, crie um builder com `docker buildx create --use`.
+- O `--push` envia direto ao registry, porque o armazenamento clássico de imagens do Docker guarda uma plataforma por tag. Para só testar localmente, construa uma plataforma de cada vez.
+
+## Resumo
+
+- `node:latest` muda até de versão principal sem aviso; `node:24-alpine` fixa a principal, mas a patch do Node e o Alpine continuam se movendo.
+- Escolha a variante de propósito: `alpine` (menor, com `musl`), `slim` (Debian enxuto, a saída quando o Alpine dá problema) ou a completa, só para estágios de build.
+- Fixe a tag exata (`node:24.11.1-alpine3.22`) para builds reproduzíveis e atualize com um commit, de preferência automatizado por Dependabot ou Renovate. O digest (`@sha256:…`) garante os bytes exatos.
+- Marque as suas imagens com versão e commit; não faça deploy de `latest`.
+- Uma tag aponta para um índice com uma imagem por plataforma. Fixe o digest do índice e use `docker buildx build --platform` para construir para `amd64` e `arm64`.
+
+<Quiz
+  id="docker/avancado/imagens-enxutas-e-tags"
+  perguntas={[
+    {
+      enunciado: "Um Dockerfile com FROM node:24-alpine não muda há três meses, mas o build de hoje gerou uma imagem diferente da anterior. Por quê?",
+      alternativas: [
+        { texto: "Porque o cache de build expira depois de algumas semanas.", explicacao: "O cache não muda o resultado: ele só evita refazer passos. A diferença vem da imagem base, que mudou sob a mesma tag." },
+        { texto: "Porque a tag 24-alpine é republicada a cada patch do Node e do Alpine.", correta: true, explicacao: "A tag fixa só a versão principal e a variante. Para o build não mudar sozinho, use a tag exata, como node:24.11.1-alpine3.22, ou o digest." },
+        { texto: "Porque o Docker sempre baixa a versão mais nova do Node disponível.", explicacao: "O Docker baixa o que a tag indica. Quem decide o que ela indica são os mantenedores da imagem, que a republicam." },
+      ],
+    },
+    {
+      enunciado: "Uma dependência com binário nativo não funciona na imagem node:24-alpine. Qual é a troca mais sensata?",
+      alternativas: [
+        { texto: "Passar para node:latest, que traz todas as bibliotecas.", explicacao: "Resolveria a glibc, mas traz de volta a imagem de mais de 1 GB e a versão que muda sozinha. A slim resolve sem esses custos." },
+        { texto: "Instalar a glibc manualmente dentro da imagem Alpine.", explicacao: "É possível em alguns casos, mas frágil e difícil de manter. A variante slim já é um Debian enxuto com a glibc." },
+        { texto: "Usar node:24-slim, um Debian enxuto com a glibc.", correta: true, explicacao: "A slim é a saída padrão quando a musl do Alpine dá problema: um pouco maior, mas compatível com os binários feitos para a glibc." },
+      ],
+    },
+    {
+      enunciado: "Você fixou FROM node:24.11.1-alpine3.22@sha256:… copiando o digest da imagem linux/amd64 de dentro do índice. Qual é o efeito colateral?",
+      alternativas: [
+        { texto: "Em Macs com Apple Silicon, o build passa a ser amd64.", correta: true, explicacao: "O digest de uma imagem de dentro do índice fixa também a arquitetura. O digest do índice mantém a escolha automática por plataforma." },
+        { texto: "Nenhum: um digest sempre aponta para todas as arquiteturas.", explicacao: "Só o digest do índice cobre todas as plataformas. Cada imagem de dentro dele tem um digest próprio, de uma arquitetura só." },
+        { texto: "O build falha, porque tag e digest não podem aparecer juntos.", explicacao: "Podem: com os dois, o digest é o que vale e a tag fica como documentação." },
+      ],
+    },
+    {
+      enunciado: "Você construiu a imagem num Mac com Apple Silicon, publicou e, no servidor amd64, o container falha com exec format error. Como corrigir?",
+      alternativas: [
+        { texto: "Rodar o container no servidor com a flag --init.", explicacao: "O --init resolve o repasse de sinais, não a arquitetura. O binário da imagem foi compilado para arm64." },
+        { texto: "Construir com docker buildx build --platform linux/amd64,linux/arm64.", correta: true, explicacao: "Assim a tag aponta para um índice com as duas arquiteturas, e o servidor baixa a imagem amd64." },
+        { texto: "Trocar a imagem base por node:24-slim, que roda em qualquer arquitetura.", explicacao: "A slim também é publicada por arquitetura. O que importa é para qual plataforma a sua imagem foi construída." },
+      ],
+    },
+  ]}
+/>

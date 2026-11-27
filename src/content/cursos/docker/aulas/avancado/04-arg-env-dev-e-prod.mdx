@@ -1,0 +1,307 @@
+---
+titulo: "ARG, ENV e um Dockerfile para dev e prod"
+resumo: "A diferença entre ARG e ENV, o que pode e o que nunca pode viver no Dockerfile, e um estágio de desenvolvimento com hot reload no mesmo Dockerfile da produção."
+duracao: "35 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: o fluxo de dev quebrou
+
+No nível médio, o desenvolvimento era um `compose.dev.yaml` que montava a pasta inteira sobre a imagem de produção e trocava o comando:
+
+```yaml
+services:
+  api:
+    command: ["node", "--watch", "server.js"]
+    volumes:
+      - .:/app
+      - /app/node_modules
+```
+
+Com a API em TypeScript e o Dockerfile multi-stage da [aula anterior](/dev-hub/cursos/docker/avancado/multi-stage-build/), isso não funciona mais:
+
+- não existe `server.js` para o `node --watch` rodar, só `src/server.ts`;
+- a imagem de produção não tem o `tsx` nem o TypeScript, porque o estágio `runtime` leva só as dependências de produção;
+- o `.:/app` cobre o `dist/` compilado com a sua pasta, que nem tem `dist/`.
+
+E havia um incômodo antigo: adicionar uma dependência exigia lembrar do `-V`, senão o volume anônimo do `node_modules` continuava com as dependências velhas.
+
+Junto vem uma pergunta de configuração. A versão do Node aparece repetida em três `FROM`, a versão da aplicação não aparece em lugar nenhum, e não está claro o que pode ou não ser definido no Dockerfile.
+
+## O conceito: `ARG` é do build, `ENV` é do container
+
+O Dockerfile tem duas instruções de variável, e elas vivem em momentos diferentes:
+
+| | `ARG` | `ENV` |
+|---|---|---|
+| Existe quando | Só durante o build | No build (a partir da linha) e no container rodando |
+| Definida por | `--build-arg` no `docker build` ou `build.args` no Compose | O Dockerfile, com valor padrão sobrescrevível por `-e` ou `environment:` |
+| A aplicação lê com `process.env`? | Não | Sim |
+| Fica registrada na imagem? | O valor usado num `RUN` aparece no `docker history` | Sim, nos metadados (`docker image inspect`) |
+| Uso típico | Versões de imagem base, versão da aplicação, flags de build | `NODE_ENV`, `PORT`, nível de log padrão |
+
+Duas regras de escopo pegam muita gente:
+
+- Um `ARG` declarado **antes do primeiro `FROM`** só vale nas linhas `FROM`. Para usá-lo dentro de um estágio, declare-o de novo, sem valor, depois do `FROM`.
+- Um `ARG` vale só no estágio onde foi declarado. Cada estágio que precisar dele o declara.
+
+E a pergunta “isto vai no Dockerfile?” tem uma resposta simples, que separa a **configuração estrutural** da **configuração de runtime**:
+
+```text
+                        essa variável vai para o Dockerfile?
+                                       │
+                ┌──────────────────────┴──────────────────────┐
+         é estrutural?                                   é sensível?
+   (porta, NODE_ENV, log padrão)                (senha, token, chave de API)
+                │                                             │
+   ✔ ENV com um valor padrão sensato              ✘ nunca no Dockerfile:
+     (cada ambiente sobrescreve)                    .env, secrets do Compose
+                                                    ou gerenciador de segredos
+```
+
+A configuração que muda por ambiente sem ser sensível, como o endereço do banco, também fica de fora: vem do Compose, por `environment:`.
+
+## A analogia: a ficha técnica e as preferências do cliente
+
+Na fábrica de bolos, o `ARG` é uma anotação na ordem de produção: “use a farinha do lote 24.11”. Ela orienta quem prepara e não vai na etiqueta da caixa, mas fica no registro de produção, que qualquer pessoa com o bolo em mãos consegue consultar (o `docker history`). O `ENV` é a etiqueta colada na caixa, “conservar refrigerado”, que acompanha o bolo até o cliente. E o cliente pode trocar uma preferência na entrega, como pedir sem cobertura, sem a fábrica refazer o bolo: é o `environment:` sobrescrevendo um `ENV`.
+
+O segredo do cofre da loja não vai nem na ordem de produção nem na etiqueta.
+
+## Na prática
+
+### 1. Versões num lugar só, com `ARG`
+
+A versão do Node aparece em todos os estágios. Com um `ARG` antes do primeiro `FROM`, ela fica num lugar só:
+
+```dockerfile
+ARG NODE_VERSION=24.11.1
+ARG ALPINE_VERSION=3.22
+
+FROM node:${NODE_VERSION}-alpine${ALPINE_VERSION} AS base
+```
+
+O valor padrão vale para todo mundo, e um teste pontual com outra versão não exige editar o arquivo:
+
+```bash
+docker build --build-arg NODE_VERSION=24.11.0 -t minha-api:teste-node .
+```
+
+Trocar a versão de vez continua sendo um commit que muda o valor padrão.
+
+### 2. A versão da aplicação: `ARG` que vira `ENV`
+
+A aplicação não enxerga um `ARG`. Para ela saber qual versão está rodando, o build recebe o valor por `ARG` e o grava num `ENV`:
+
+```dockerfile
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+```
+
+O lugar dessas linhas importa. Um `ARG` com valor diferente invalida o cache **a partir da primeira instrução que o usa**. Se o `APP_VERSION` estivesse no topo do estágio, cada commit novo refaria a cópia do `node_modules` e do `dist/`; no fim do estágio, invalida só uma linha de metadados.
+
+Na rota `/` do `src/server.ts`, troque a versão escrita à mão pela variável:
+
+```ts
+app.get("/", (_req, res) => {
+  res.json({ mensagem: "API rodando no Docker!", versao: process.env.APP_VERSION ?? "dev" });
+});
+```
+
+### 3. Um estágio `dev` no mesmo Dockerfile
+
+Em vez de forçar a imagem de produção a servir para desenvolvimento, o Dockerfile ganha um estágio feito para isso. Os estágios passam a partir de uma `base` comum, o que garante que dev e produção usam exatamente o mesmo Node:
+
+```dockerfile
+# syntax=docker/dockerfile:1
+
+ARG NODE_VERSION=24.11.1
+ARG ALPINE_VERSION=3.22
+
+# ---------- base: imagem e manifestos, comum a todos os estágios ----------
+FROM node:${NODE_VERSION}-alpine${ALPINE_VERSION} AS base
+WORKDIR /app
+COPY package.json package-lock.json ./
+
+# ---------- deps: todas as dependências, inclusive as de desenvolvimento ----------
+FROM base AS deps
+RUN npm ci
+
+# ---------- dev: hot reload com tsx; o código chega por bind mount ----------
+FROM deps AS dev
+ENV NODE_ENV=development
+COPY --chown=node:node tsconfig.json ./
+COPY --chown=node:node src ./src
+USER node
+EXPOSE 3000
+CMD ["./node_modules/.bin/tsx", "watch", "src/server.ts"]
+
+# ---------- build: compila o TypeScript ----------
+FROM deps AS build
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# ---------- prod-deps: só as dependências de produção ----------
+FROM base AS prod-deps
+RUN npm ci --omit=dev
+
+# ---------- runtime: a imagem de produção (último estágio = padrão do build) ----------
+FROM base AS runtime
+ENV NODE_ENV=production \
+    PORT=3000
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+USER node
+EXPOSE ${PORT}
+CMD ["node", "dist/server.js"]
+```
+
+O que mudou em relação à aula anterior:
+
+- **`base`** concentra a imagem e os manifestos. O `package.json` copiado nela já chega ao `runtime`, sem um `COPY` próprio.
+- **`dev`** herda as dependências completas de `deps` e roda o `tsx watch`, que reinicia a API a cada alteração em `src/`. O `COPY` do `src/` existe para a imagem funcionar sozinha; no Compose, o bind mount o cobre com a sua pasta. O `--chown` dá ao usuário `node` a posse desses arquivos, o que a seção sobre o Compose Watch, mais abaixo, vai usar.
+- **`runtime`** continua sendo o **último** estágio, e por isso é o que um `docker build` sem `--target` gera. Os builds de produção não mudam.
+- **`ENV PORT=3000`** é configuração estrutural: um padrão sensato, que o `EXPOSE ${PORT}` reaproveita. Se um ambiente sobrescrever o `PORT` em runtime, a aplicação ouve na porta nova, mas o `EXPOSE` continua documentando a 3000, porque ele é resolvido no build.
+
+O BuildKit só constrói os estágios de que o alvo precisa. Um build do `runtime` nunca executa o estágio `dev`, e um build do `dev` nunca compila o TypeScript.
+
+### 4. O Compose de produção e o de desenvolvimento
+
+No `compose.yaml`, deixe o alvo explícito e passe a versão da aplicação:
+
+```yaml
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    # ports, environment, secrets, depends_on, healthcheck e networks como antes
+```
+
+```bash
+APP_VERSION=$(git rev-parse --short HEAD) docker compose up -d --build
+curl http://localhost:3000/       # {"mensagem":"API rodando no Docker!","versao":"a1b2c3d"}
+```
+
+No PowerShell, defina a variável antes, como no nível médio: `$env:APP_VERSION = git rev-parse --short HEAD` e depois `docker compose up -d --build`.
+
+E substitua o conteúdo do `compose.dev.yaml`:
+
+```yaml
+services:
+  api:
+    build:
+      target: dev
+    init: true              # um init como PID 1, que repassa sinais ao tsx
+    volumes:
+      - ./src:/app/src      # só o código; o node_modules da imagem fica intacto
+```
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+docker compose logs -f api
+```
+
+O `target: dev` é mesclado sobre o `build` do `compose.yaml`: o contexto e os `args` continuam, só o alvo muda. Altere a mensagem em `src/server.ts`, salve, e o log mostra o `tsx` reiniciando a API; um `curl http://localhost:3000/` já responde com a mudança.
+
+Repare no que a montagem **não** faz mais. Ela cobre só `/app/src`, então o `node_modules` instalado na imagem, com as `devDependencies`, nunca é escondido, e o volume anônimo `/app/node_modules` deixou de ser necessário. Adicionou uma dependência? O `package.json` mudou, o próximo `up --build` reconstrói o estágio `deps`, e o container novo já nasce com ela, sem `-V`. Se mudar o `tsconfig.json`, também é um `--build`.
+
+<Evolucao
+  de="docker/medio/volumes"
+  antes="-v .:/app + -v /app/node_modules sobre a imagem de produção, com node --watch no lugar do CMD"
+  agora="estágio dev no mesmo Dockerfile (target: dev), com devDependencies e tsx watch, e bind mount só de ./src"
+>
+O desenvolvimento volta a ter hot reload, agora com TypeScript, sem tocar na imagem de produção. O `node_modules` da imagem nunca é coberto, então não existe mais volume anônimo desatualizado nem `-V` para lembrar, e dev e produção partem do mesmo estágio `base`, com a mesma versão do Node.
+</Evolucao>
+
+<Callout tipo="atencao">
+Os avisos do bind mount do nível médio continuam valendo. No Windows, mantenha o projeto dentro do WSL, senão o container pode não ser avisado das mudanças e o `tsx watch` não reinicia. No Linux, os arquivos montados chegam com o UID do seu usuário do host; como o `node` da imagem é o UID 1000, o mesmo do primeiro usuário da maioria das distribuições, a leitura funciona. Se o seu UID for outro e a leitura falhar, acrescente `user: "${UID}:${GID}"` ao serviço no `compose.dev.yaml` e rode `export UID GID=$(id -g)` no shell antes do `up`.
+</Callout>
+
+### 5. Alternativa: Compose Watch
+
+O Compose tem um modo feito para esse fluxo, o **watch**. Em vez de um bind mount, ele vigia arquivos da sua máquina e, conforme a regra, copia as mudanças para dentro do container ou reconstrói a imagem. Como os arquivos são copiados para dentro do container, os avisos de notificação de arquivos no Windows deixam de existir. No `compose.dev.yaml`, troque o `volumes` por:
+
+```yaml
+services:
+  api:
+    build:
+      target: dev
+    init: true
+    develop:
+      watch:
+        - action: sync           # copia a mudança para o container; o tsx reinicia
+          path: ./src
+          target: /app/src
+        - action: rebuild        # mudou dependência: reconstrói a imagem e recria o container
+          path: package.json
+        - action: rebuild
+          path: package-lock.json
+```
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml watch
+```
+
+O comando sobe a stack e fica em primeiro plano, mostrando o que sincronizou ou reconstruiu. O `sync` grava em `/app/src` como o usuário do container, e é por isso que o estágio `dev` copia o `src/` com `--chown=node:node`. Use um mecanismo ou outro: um bind mount e um `sync` no mesmo caminho brigam entre si. E, se você aplicou o `read_only: true` da aula de secrets, acrescente `read_only: false` ao serviço no `compose.dev.yaml`, porque o `sync` precisa gravar dentro do container.
+
+### E em Python?
+
+O padrão é o mesmo: `ARG PYTHON_VERSION=3.13` antes do `FROM python:${PYTHON_VERSION}-slim AS base`, um estágio `dev` que roda o servidor com reload (`uvicorn app:app --reload --host 0.0.0.0` ou `flask run --debug --host 0.0.0.0`) e um estágio final com o servidor de produção, como o Gunicorn. O `ENV` estrutural típico é o `PYTHONUNBUFFERED=1`, para os logs aparecerem na hora.
+
+<Callout tipo="nunca">
+Nunca use `ARG` ou `ENV` para senhas, tokens ou chaves, nem como valor padrão “só para o dev funcionar”. Os dois ficam gravados na imagem, como você viu na [aula de secrets](/dev-hub/cursos/docker/avancado/usuario-nao-root-e-secrets/). Valor sensível chega em runtime, por secret ou variável do Compose, e no build, por `RUN --mount=type=secret`.
+</Callout>
+
+## Resumo
+
+- `ARG` existe só no build e é definido com `--build-arg` ou `build.args`; `ENV` fica na imagem e chega ao container, com valor sobrescrevível por `environment:`.
+- Um `ARG` antes do primeiro `FROM` só vale nas linhas `FROM`; dentro de um estágio, declare-o de novo. Ele invalida o cache a partir da primeira instrução que o usa, então declare-o o mais tarde possível.
+- No Dockerfile, só configuração estrutural, como `NODE_ENV` e `PORT`, com padrões sensatos. Nada sensível, nunca.
+- Um estágio `dev` no mesmo Dockerfile, escolhido com `build.target: dev` num `compose.dev.yaml`, dá hot reload com as `devDependencies`, sem tocar na imagem de produção, que continua sendo o último estágio.
+- Monte só o código (`./src:/app/src`) para não cobrir o `node_modules`, ou use o `develop.watch` do Compose, com `sync` para o código e `rebuild` para os manifestos.
+
+<Quiz
+  id="docker/avancado/arg-env-dev-e-prod"
+  perguntas={[
+    {
+      enunciado: "O Dockerfile tem ARG NODE_VERSION=24.11.1 antes do primeiro FROM, e um RUN dentro de um estágio usa ${NODE_VERSION}. O valor chega vazio. Por quê?",
+      alternativas: [
+        { texto: "Porque um ARG só pode ser usado em instruções FROM.", explicacao: "Um ARG pode ser usado em qualquer instrução, mas precisa estar no escopo. O que está antes do primeiro FROM só vale nas linhas FROM." },
+        { texto: "Porque, dentro do estágio, o ARG precisa ser declarado de novo.", correta: true, explicacao: "Basta um ARG NODE_VERSION, sem valor, depois do FROM: ele herda o valor padrão declarado lá em cima." },
+        { texto: "Porque o valor só é lido quando passado com --build-arg.", explicacao: "O valor padrão vale sem --build-arg. O problema é o escopo: dentro do estágio, a variável não foi declarada." },
+      ],
+    },
+    {
+      enunciado: "A API precisa saber, em tempo de execução, qual versão está rodando. O que fazer no Dockerfile?",
+      alternativas: [
+        { texto: "Ler o ARG APP_VERSION com process.env, que ele já fica disponível.", explicacao: "O ARG existe só durante o build. O container não o enxerga, a não ser que ele seja copiado para um ENV." },
+        { texto: "Escrever a versão num arquivo com RUN e ler o arquivo na inicialização.", explicacao: "Funciona, mas é mais trabalho para o mesmo resultado. O padrão é o ARG que vira ENV, lido com process.env." },
+        { texto: "Receber o valor por ARG APP_VERSION e gravá-lo num ENV APP_VERSION.", correta: true, explicacao: "O ARG recebe o valor do build, e o ENV o leva até o container. No fim do estágio, ele invalida pouco cache." },
+      ],
+    },
+    {
+      enunciado: "Com o estágio dev desta aula, o compose.dev.yaml monta ./src:/app/src em vez de .:/app. Qual é a vantagem?",
+      alternativas: [
+        { texto: "O node_modules da imagem nunca é coberto, sem volume anônimo nem -V.", correta: true, explicacao: "Só o código é montado. As dependências vêm da imagem, e uma dependência nova chega com o próximo --build." },
+        { texto: "O bind mount de uma pasta menor é o único que funciona no Windows.", explicacao: "O tamanho da pasta não muda isso. No Windows, o que importa é o projeto estar no sistema de arquivos do WSL." },
+        { texto: "O tsx só consegue vigiar arquivos dentro de uma pasta chamada src.", explicacao: "O tsx vigia os arquivos que a aplicação importa, em qualquer pasta. A vantagem é não esconder o node_modules." },
+      ],
+    },
+    {
+      enunciado: "O Dockerfile tem os estágios base, deps, dev, build, prod-deps e runtime, nessa ordem. O que gera um docker build sem --target?",
+      alternativas: [
+        { texto: "O estágio dev, porque é o primeiro com um CMD.", explicacao: "O CMD não define qual estágio vira a imagem. Sem --target, vale o último estágio do arquivo." },
+        { texto: "Uma imagem com todos os estágios, e o Compose escolhe qual usar.", explicacao: "Um build gera uma imagem só. O Compose escolhe o estágio pelo build.target, antes do build." },
+        { texto: "O estágio runtime, que é o último, sem passar pelo estágio dev.", correta: true, explicacao: "Por isso o runtime fica no fim do arquivo. O BuildKit só executa os estágios de que o alvo depende." },
+      ],
+    },
+  ]}
+/>

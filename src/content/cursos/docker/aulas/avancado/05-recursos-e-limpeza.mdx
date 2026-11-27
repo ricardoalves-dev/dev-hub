@@ -1,0 +1,295 @@
+---
+titulo: "Limites de recursos e limpeza do ambiente"
+resumo: "Limite memória e CPU de cada container, rotacione logs, reinicie serviços que caem e recupere os gigabytes que imagens, volumes órfãos e cache de build acumulam."
+duracao: "30 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: um container sem limites e um disco que encolhe
+
+Dois problemas aparecem com o tempo, e nenhum deles avisa antes.
+
+O primeiro: por padrão, um container pode usar **toda** a memória e toda a CPU que a máquina (ou a VM do Docker Desktop) tiver. Um vazamento de memória na API, um loop infinito ou uma consulta pesada não derruba só a API: deixa o banco, os outros containers e às vezes o host inteiro sem recursos. E os logs que a API escreve no `stdout` vão para um arquivo que, na configuração padrão, cresce sem limite.
+
+O segundo é o disco. Cada `docker build` deixa camadas e cache; cada imagem reconstruída deixa a anterior sem tag; cada `docker run` sem `--rm` deixa um container parado; cada imagem com `VOLUME`, como a do Postgres, deixa volumes anônimos órfãos. Numa máquina de desenvolvimento ativa, acumular 20 ou 30 GB disso sem perceber é comum, e o primeiro sinal costuma ser um build que falha com `no space left on device`.
+
+## O conceito: limites por container, limpeza por tipo
+
+**Limites.** O Docker usa os *cgroups* do kernel, os mesmos da [ambientação](/dev-hub/cursos/docker/ambientacao/), para impor limites a cada container:
+
+| Recurso | O que acontece no limite | `docker run` | Compose |
+|---|---|---|---|
+| Memória | O kernel mata o processo (*OOM kill*); o container sai com código `137` | `--memory 256m` | `deploy.resources.limits.memory` |
+| CPU | O processo fica mais lento, mas não morre | `--cpus 0.5` | `deploy.resources.limits.cpus` |
+
+A diferença de comportamento importa: estourar a CPU é lentidão, estourar a memória é morte. Por isso o limite de memória vem acompanhado de uma política de **restart**, para o serviço voltar sozinho, e de logs que não enchem o disco.
+
+**Limpeza.** O que ocupa disco se divide em quatro tipos, e cada um tem o seu comando de limpeza. O `docker system df` mostra quanto cada tipo ocupa e quanto pode ser recuperado:
+
+| Tipo | O que sobra com o tempo | Limpeza |
+|---|---|---|
+| Containers | Containers parados | `docker container prune` |
+| Imagens | Imagens sem tag (`<none>`), substituídas por um build mais novo | `docker image prune`; com `-a`, todas as que nenhum container usa |
+| Volumes | Volumes anônimos órfãos | `docker volume prune`; com `-a`, também os **nomeados** sem uso |
+| Cache de build | Camadas e cache de builds antigos, muitas vezes o maior de todos | `docker builder prune` |
+
+## A analogia: o quarto de hotel e a garagem
+
+Um container sem limite é um hóspede que pode ligar todos os aparelhos do hotel na mesma tomada: quando o disjuntor cai, cai para todo mundo. O limite de memória é o disjuntor do quarto, que desarma só ali. E o `restart` é a recepção religando o disjuntor do quarto.
+
+O disco do Docker é a garagem de casa. Nada ali entra sozinho: cada caixa foi você que trouxe, um build de cada vez. Mas ninguém tira nada se você não fizer uma faxina de vez em quando, e jogar tudo fora de uma vez, sem olhar, é como a faxina leva junto o que não devia.
+
+## O diagrama: de onde vem o lixo
+
+```text
+ docker build (de novo)     ──▶  imagem antiga perde a tag ──▶ <none>            image prune
+ docker run (sem --rm)      ──▶  container parado fica                            container prune
+ docker run postgres (sem -v) ─▶ volume anônimo 3f9a1c… órfão                     volume prune
+ cada build                 ──▶  cache de camadas e de --mount=type=cache         builder prune
+ docker compose down -v     ──▶  ✘ apaga os volumes do projeto: os dados do banco somem
+```
+
+## Na prática
+
+### 1. Veja o que cada container consome
+
+Com a stack no ar:
+
+```bash
+docker stats --no-stream
+```
+
+```text
+CONTAINER ID   NAME              CPU %   MEM USAGE / LIMIT     MEM %   NET I/O         BLOCK I/O     PIDS
+4c1f…          minha-api-api-1   0.01%   38.2MiB / 7.66GiB     0.49%   15.1kB / 9kB    0B / 0B       11
+9e2b…          minha-api-db-1    0.02%   27.9MiB / 7.66GiB     0.36%   9.8kB / 12kB    5.2MB / 61kB  7
+```
+
+Sem o `--no-stream`, a tela atualiza em tempo real, como um `top` dos containers. Os números são da sua máquina; repare no `LIMIT`: sem configuração, é a memória inteira do host (ou da VM do Docker Desktop).
+
+### 2. Veja um OOM kill acontecer
+
+Um container com 64 MB de memória e um processo que aloca 1 MB por iteração, sem parar:
+
+```bash
+docker run --name oom --memory 64m --memory-swap 64m node:24.11.1-alpine3.22 \
+  node -e "const b = []; while (true) b.push(Buffer.alloc(1024 * 1024))"
+echo $?
+docker inspect --format '{{.State.OOMKilled}} {{.State.ExitCode}}' oom
+docker rm oom
+```
+
+```text
+137
+true 137
+```
+
+No PowerShell, troque o `\` do fim da linha pela crase e o `echo $?` por `$LASTEXITCODE`. O `--memory-swap` igual ao `--memory` impede o container de usar swap, para o limite valer de verdade. O código `137` é 128 + 9: o processo recebeu `SIGKILL`, sem chance de fechar conexões ou terminar requisições. Quando um container some com `137` e o `OOMKilled` está `true`, ou o limite está baixo demais para a aplicação, ou ela tem um vazamento.
+
+<Callout tipo="dica">
+O Node dimensiona o heap do JavaScript pela memória disponível, mas o processo usa mais memória do que o heap (buffers, código nativo, a própria máquina virtual). Se a API morrer por OOM sem nenhum erro de heap no log, limite o heap abaixo do limite do container, deixando uma folga, com `NODE_OPTIONS=--max-old-space-size=192` para um container de 256 MB, por exemplo. Assim, um vazamento vira um erro de heap no log, mais fácil de diagnosticar que um `SIGKILL` silencioso.
+</Callout>
+
+### 3. Limites, restart e logs no `compose.yaml`
+
+Acrescente ao `compose.yaml` da stack, nos dois serviços, as três configurações de operação:
+
+```yaml
+services:
+  api:
+    # build, ports, environment, secrets, depends_on, healthcheck e networks como antes
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"        # no máximo meia CPU
+          memory: 256M        # acima disso, OOM kill e restart
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"       # cada arquivo de log com até 10 MB
+        max-file: "3"         # mantém 3 arquivos: no máximo 30 MB de log
+
+  db:
+    # image, environment, secrets, volumes, healthcheck e networks como antes
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+```
+
+```bash
+docker compose up -d
+docker stats --no-stream
+```
+
+A coluna `LIMIT` agora mostra `256MiB` na API e `512MiB` no banco. O que cada chave faz:
+
+- **`restart: unless-stopped`** reinicia o container quando o processo termina, inclusive por OOM, e também quando o Docker reinicia (depois de um boot do servidor, por exemplo), a não ser que você o tenha parado com `docker compose stop`. Lembre da aula de healthcheck: o restart age quando o processo **termina**, não quando o healthcheck falha.
+- **`deploy.resources.limits`** aplica os limites de CPU e memória. O Compose v2 respeita essa chave mesmo fora do Swarm.
+- **`logging`** liga a rotação dos logs. O `docker compose logs` continua funcionando igual; só os arquivos antigos são descartados.
+
+Os valores são um ponto de partida. Meça com o `docker stats` sob carga real e ajuste: um limite apertado demais transforma um pico normal de uso numa sequência de OOM kills.
+
+<Callout tipo="dica">
+Para rotacionar os logs de **todos** os containers da máquina, inclusive os que você roda sem Compose, configure o daemon: no Docker Desktop, em Settings → Docker Engine; no Linux, no arquivo `/etc/docker/daemon.json`. O driver `local`, com `"log-driver": "local"`, já rotaciona por padrão e ocupa menos espaço que o `json-file`. A mudança vale para containers criados depois dela.
+</Callout>
+
+A divisão em serviços é o que torna esses limites possíveis. Se API, banco e um proxy rodassem no mesmo container, um limite de memória mataria os três juntos, e não haveria como dar mais memória só ao banco. Um processo por container, cada um com seus limites, é o que permite tratar cada parte de acordo com o que ela precisa.
+
+### 4. Descubra para onde foi o disco
+
+```bash
+docker system df
+```
+
+```text
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          23        4         6.8GB     5.9GB (86%)
+Containers      9         2         412MB     398MB (96%)
+Local Volumes   14        2         2.1GB     1.7GB (80%)
+Build Cache     187       0         9.4GB     9.4GB
+```
+
+Os números são ilustrativos. A coluna `RECLAIMABLE` é o que você recupera sem afetar nada que esteja em uso. Com `docker system df -v`, a saída detalha cada imagem, container, volume e entrada de cache.
+
+### 5. Limpe com cirurgia, não com bomba
+
+Comece pelo que é sempre seguro:
+
+```bash
+docker container prune        # containers parados
+docker image prune            # imagens sem tag (<none>)
+docker builder prune          # cache de build sem uso
+docker network prune          # redes sem nenhum container
+```
+
+Cada comando lista o que vai remover e pede confirmação; `-f` pula a pergunta, útil em scripts. Dá para limitar por idade, por exemplo `docker builder prune --filter until=168h` para remover só o cache com mais de uma semana. O pior que acontece com essas limpezas é o próximo build demorar mais, porque precisa refazer o cache ou baixar uma imagem de novo.
+
+Os comandos que exigem atenção:
+
+```bash
+docker image prune -a         # TODAS as imagens sem container, inclusive as com tag
+docker volume prune           # volumes anônimos sem container
+docker volume prune -a        # também os volumes NOMEADOS sem container
+docker system prune           # containers, redes, imagens sem tag e cache de build
+docker system prune -a --volumes   # tudo acima + imagens sem uso + volumes anônimos
+```
+
+O `image prune -a` só custa downloads. Os volumes são diferentes: um volume nomeado sem container **não é lixo** se for o `pgdata` de um projeto que você derrubou com `docker compose down` e vai subir amanhã. Um `docker volume prune -a` apaga esses dados sem volta.
+
+<Callout tipo="nunca">
+Nunca rode `docker volume prune -a` ou `docker system prune -a --volumes` numa máquina com dados que você quer manter sem antes conferir a lista com `docker volume ls`. Sem container rodando, o volume do banco de um projeto parado parece “sem uso”, e não há lixeira.
+</Callout>
+
+Duas práticas evitam boa parte do lixo antes de ele existir:
+
+- **`--rm` em tarefas pontuais.** Um container que roda um comando e termina, como o `npm install --package-lock-only` que você usou várias vezes no curso, não tem motivo para ficar parado depois. Vale para qualquer ferramenta que você roda sem instalar, como `docker run --rm -v "$PWD":/app -w /app python:3.13-slim python script.py`.
+- **`docker compose down --rmi local`** ao abandonar um projeto: além dos containers e redes, remove as imagens que o Compose construiu para ele. Os volumes continuam lá, a não ser que você acrescente o `-v`.
+
+<Evolucao
+  de="docker/medio/docker-compose"
+  antes="serviços sem limite de memória e CPU, sem política de restart e com logs que crescem sem fim"
+  agora="deploy.resources.limits, restart: unless-stopped e logging com max-size e max-file em cada serviço"
+>
+Um vazamento ou um pico na API deixa de derrubar o banco e a máquina: a API morre sozinha, dentro do próprio limite, e volta com o restart. Os logs ocupam no máximo 30 MB por serviço, e a limpeza por tipo devolve os gigabytes de imagens e cache sem arriscar os volumes com dados.
+</Evolucao>
+
+## Resumo
+
+- Sem limites, um container pode consumir toda a memória e CPU da máquina. `--memory` e `--cpus` no `docker run`, ou `deploy.resources.limits` no Compose, impõem os limites.
+- Estourar a CPU é lentidão; estourar a memória é `OOM kill`, código `137` e `OOMKilled: true`. Combine o limite com `restart: unless-stopped`.
+- O log padrão (`json-file`) não rotaciona: configure `max-size` e `max-file`, ou use o driver `local`.
+- `docker system df` mostra o que ocupa o disco. `container`, `image`, `builder` e `network prune` são seguros; `volume prune -a` e `system prune --volumes` podem apagar dados de banco.
+- `--rm` nas tarefas pontuais e `docker compose down --rmi local` evitam o lixo antes de ele existir.
+
+## Retrospectiva do nível avançado
+
+**O que você domina agora:**
+
+- Escolher a variante da imagem base (`alpine`, `slim` ou completa) e fixar a versão com tag exata ou digest, entendendo índices multi-plataforma e construindo para `amd64` e `arm64` com `buildx`.
+- Rodar a aplicação como usuário comum, com `USER`, e manter segredos fora da imagem e do ambiente, com `RUN --mount=type=secret` no build e o bloco `secrets` do Compose no runtime.
+- Separar o build do runtime com **multi-stage build**, entregando uma imagem final só com o código compilado e as dependências de produção.
+- Usar `ARG` e `ENV` cada um no seu momento, e ter um estágio de desenvolvimento com hot reload no mesmo Dockerfile da produção.
+- Limitar memória e CPU, rotacionar logs, reiniciar serviços que caem e limpar o ambiente sem perder dados.
+
+## Retrospectiva do curso
+
+Você começou com uma pergunta, “por que o Docker existe?”, e termina com uma stack que aplica as práticas de produção. O caminho, nível a nível:
+
+| Nível | O que você construiu |
+|---|---|
+| Ambientação | O motivo: o “na minha máquina funciona”, containers contra VMs e o ambiente como código |
+| Básico | Imagens, containers e registry; os comandos do dia a dia; o primeiro Dockerfile, ordenado para o cache e com `.dockerignore` |
+| Médio | Volumes para os dados, redes para os serviços se encontrarem pelo nome, o `compose.yaml` com `.env`, healthcheck e `depends_on` |
+| Avançado | Imagens enxutas e fixadas, usuário não root, secrets, multi-stage, `ARG` e `ENV`, dev e prod no mesmo Dockerfile, limites e limpeza |
+
+As ideias que mais separam quem usa Docker de quem usa Docker bem:
+
+1. **O container é descartável; os dados, não.** O que importa fica num volume nomeado, e volume não é backup.
+2. **A ordem do Dockerfile define o tempo do build.** Primeiro o que muda pouco e custa caro, por último o código.
+3. **Serviços se encontram pelo nome, numa rede.** E o que não está publicado não pode ser atacado: o banco não precisa de porta no host.
+4. **A imagem é pública, mesmo quando não é.** Nada de segredos em camadas, `ENV` ou `ARG`, e nada de root sem necessidade.
+5. **O ambiente é código.** O `Dockerfile` e o `compose.yaml` versionados são a melhor documentação e o melhor onboarding que um projeto pode ter.
+
+## O que aprender depois
+
+Estes tópicos vão além deste curso. Procure-os quando a necessidade aparecer:
+
+- **CI/CD com imagens.** Construir, testar e publicar a imagem a cada commit, com o GitHub Actions ou o GitLab CI, marcando-a com o hash do commit e reaproveitando o cache de build entre execuções.
+- **Segurança da cadeia de suprimentos.** Escanear imagens em busca de vulnerabilidades conhecidas com o **Docker Scout** ou o **Trivy**, gerar um SBOM (a lista de tudo o que está dentro da imagem) e assinar as imagens publicadas.
+- **Registry privado.** Publicar as imagens da empresa num registry próprio ou da sua nuvem, com controle de acesso e políticas de retenção.
+- **Kubernetes.** Quando uma máquina com Compose não basta: vários servidores, réplicas, atualizações sem downtime e substituição automática de containers não saudáveis. Os conceitos deste curso (imagens, variáveis de ambiente, secrets, healthchecks, limites de recursos) são exatamente o que você vai declarar lá.
+
+## Agora, o projeto final
+
+O projeto final junta tudo isso numa API de tarefas, na linguagem que você quiser: multi-stage build, imagem final slim ou alpine, usuário não root, `.dockerignore`, cache bem aproveitado, Compose com `.env`, healthcheck, `depends_on` com condição, named volume, rede customizada, o banco sem porta no host e nenhum segredo versionado. Cada item tem uma aula por trás, e a skill de avaliação do projeto acompanha o seu progresso etapa por etapa.
+
+**[Ir para o projeto final](/dev-hub/cursos/docker/projeto/)**
+
+<Quiz
+  id="docker/avancado/recursos-e-limpeza"
+  perguntas={[
+    {
+      enunciado: "O container da API some de vez em quando com código de saída 137, e docker inspect mostra OOMKilled: true. O que aconteceu?",
+      alternativas: [
+        { texto: "O healthcheck falhou três vezes seguidas e o Docker matou o container.", explicacao: "O Docker não mata containers por healthcheck. O OOMKilled indica que o kernel matou o processo por memória." },
+        { texto: "O processo passou do limite de memória e o kernel o matou com SIGKILL.", correta: true, explicacao: "137 é 128 + 9, o SIGKILL. Ou o limite está baixo demais para a aplicação, ou ela tem um vazamento de memória." },
+        { texto: "O processo passou do limite de CPU definido em deploy.resources.limits.", explicacao: "Estourar a CPU só deixa o processo mais lento. Quem leva ao OOM kill é o limite de memória." },
+      ],
+    },
+    {
+      enunciado: "Qual destes comandos pode apagar os dados do banco de um projeto que você derrubou ontem com docker compose down?",
+      alternativas: [
+        { texto: "docker builder prune", explicacao: "Ele remove só o cache de build. O pior efeito é o próximo build ser mais lento." },
+        { texto: "docker image prune -a", explicacao: "Ele remove imagens sem container, que podem ser baixadas ou construídas de novo. Não toca em volumes." },
+        { texto: "docker volume prune -a", correta: true, explicacao: "Com -a, ele remove também volumes nomeados sem container, como o pgdata de um projeto parado. Não há lixeira." },
+      ],
+    },
+    {
+      enunciado: "Para que serve logging com max-size: 10m e max-file: 3 num serviço do Compose?",
+      alternativas: [
+        { texto: "Para rotacionar o log em até 3 arquivos de 10 MB.", correta: true, explicacao: "O driver json-file padrão não rotaciona, e os logs crescem até encher o disco. Com as duas opções, o máximo é 30 MB." },
+        { texto: "Para o docker compose logs mostrar só as últimas 10 mil linhas.", explicacao: "As opções limitam o tamanho dos arquivos guardados no disco, não o que o comando exibe. Para isso existe o --tail." },
+        { texto: "Para enviar os logs a um serviço externo em lotes de 10 MB.", explicacao: "O json-file grava em arquivos locais. Enviar logs para fora exige outro driver de log." },
+      ],
+    },
+    {
+      enunciado: "Com restart: unless-stopped, em que situação o Docker NÃO reinicia o container?",
+      alternativas: [
+        { texto: "Quando o processo morre por OOM kill.", explicacao: "Reinicia: o processo terminou, e é exatamente esse o caso que a política cobre." },
+        { texto: "Quando o servidor reinicia e o Docker sobe de novo.", explicacao: "Reinicia: o unless-stopped traz o container de volta quando o daemon sobe, a não ser que você o tenha parado." },
+        { texto: "Quando você o parou com docker compose stop.", correta: true, explicacao: "Um container parado de propósito fica parado, mesmo depois de o Docker reiniciar. É a diferença para o restart: always." },
+      ],
+    },
+  ]}
+/>
