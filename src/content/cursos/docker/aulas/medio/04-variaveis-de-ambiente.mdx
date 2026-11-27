@@ -114,10 +114,10 @@ POSTGRES_PASSWORD=troque-por-uma-senha-local
 POSTGRES_DB=app
 ```
 
-O formato é uma variável por linha, `CHAVE=valor`, sem espaços em volta do `=`. Linhas começadas com `#` são comentários. Aspas são opcionais e só necessárias se o valor tiver espaços ou `#`.
+O formato é uma variável por linha, `CHAVE=valor`, sem espaços em volta do `=`. Linhas começadas com `#` são comentários. Aspas são opcionais, mas mudam o comportamento: sem aspas ou com aspas duplas, o Compose interpreta `$` no valor como o início de uma variável (`senha$abc` vira `senha`, com um aviso de que a variável `abc` não existe); com **aspas simples** (`'senha$abc'`), o valor é lido literalmente. Use aspas também se o valor tiver espaços ou `#`.
 
 <Callout tipo="atencao">
-Como a senha vai dentro de uma URL na `DATABASE_URL`, caracteres como `@`, `:`, `/`, `#` e `%` quebram a string de conexão. Para senhas geradas, prefira letras, números, `-` e `_`, ou codifique os especiais (o `@` vira `%40`, por exemplo).
+Neste setup, a mesma `POSTGRES_PASSWORD` define a senha do banco **e** entra na `DATABASE_URL`. Caracteres como `@`, `:`, `/`, `#` e `%` quebram a URL, e o `$` é interpolado pelo Compose (veja a linha do `$$` na tabela acima e as aspas simples logo acima). Gere a senha só com letras, números, `-` e `_`. Codificar os especiais no `.env` (o `@` como `%40`) não resolve: o Postgres gravaria a senha com `%40` literal, enquanto o driver decodifica a URL e envia `@`, e a autenticação falha. Se a senha precisar de especiais, use uma variável separada, já codificada, só para a URL.
 </Callout>
 
 ### 3. O `.gitignore` e o `.env.example`
@@ -217,7 +217,7 @@ Na interpolação, a variável do terminal vence a do `.env`. Isso é útil para
 API_PORT=8080 docker compose up -d     # no bash
 ```
 
-No PowerShell, defina a variável antes: `$env:API_PORT="8080"; docker compose up -d`. A mesma regra é uma armadilha: uma variável esquecida no terminal (num `export` antigo do `.bashrc`, por exemplo) vence o `.env` em silêncio. Quando um valor não bate, o `docker compose config` mostra o que de fato foi usado.
+No PowerShell, defina a variável antes: `$env:API_PORT="8080"; docker compose up -d`. Ela continua valendo até você fechar o terminal; para desfazer, `Remove-Item Env:API_PORT`. A mesma regra é uma armadilha: uma variável esquecida no terminal (num `export` antigo do `.bashrc`, por exemplo) vence o `.env` em silêncio. Quando um valor não bate, o `docker compose config` mostra o que de fato foi usado.
 
 <Callout tipo="dica">
 Variáveis de ambiente resolvem a configuração, mas não são um cofre: qualquer pessoa com acesso ao Docker da máquina vê os valores com `docker inspect`, e eles aparecem para todos os processos do container. Para produção existem mecanismos próprios, como os secrets do Compose e os gerenciadores de segredos da nuvem, assunto do nível avançado.

@@ -205,11 +205,11 @@ docker run -d --name api-sem-rede \
   -e DATABASE_URL=postgres://app:senha-de-dev@db:5432/app \
   minha-api:2.0
 
-docker logs api-sem-rede
-docker rm api-sem-rede
+docker logs api-sem-rede     # se ainda vier vazio, espere um segundo e repita
+docker rm -f api-sem-rede
 ```
 
-O log mostra `Falha ao iniciar: Error: getaddrinfo ENOTFOUND db`: na rede padrão não há DNS que resolva `db`, e a API termina com erro (o `docker rm` funciona sem `-f` porque o container já parou). Trocar `db` por `localhost` na string de conexão daria `ECONNREFUSED`: o `localhost` seria o próprio container da API.
+O log mostra `Falha ao iniciar: Error: getaddrinfo ENOTFOUND db`: na rede padrão não há DNS que resolva `db`, e a API termina com erro logo depois de iniciar. O `-f` no `docker rm` só evita um erro se você colar o bloco inteiro e o container ainda não tiver terminado. Trocar `db` por `localhost` na string de conexão daria `ECONNREFUSED`: o `localhost` seria o próprio container da API.
 
 ### 5. Inspecione a rede
 

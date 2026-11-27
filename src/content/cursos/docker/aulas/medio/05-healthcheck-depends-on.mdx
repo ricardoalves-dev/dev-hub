@@ -303,9 +303,9 @@ Com isso, você já cobre boa parte do projeto final: Compose com API e banco, n
     {
       enunciado: "Sem o -h 127.0.0.1, qual é o risco do pg_isready na primeira subida de um volume vazio?",
       alternativas: [
-        { texto: "Ele nunca passa, porque o Postgres não aceita conexões pelo socket local.", explicacao: "O Postgres aceita conexões pelo socket local. O problema é justamente que ele as aceita cedo demais, no servidor temporário." },
+        { texto: "Nunca passar, porque o Postgres não aceita conexões pelo socket local.", explicacao: "O Postgres aceita conexões pelo socket local. O problema é justamente que ele as aceita cedo demais, no servidor temporário." },
         { texto: "Dar o banco como pronto durante o servidor temporário da inicialização.", correta: true, explicacao: "O servidor temporário só ouve no socket. Com -h 127.0.0.1 o teste usa TCP e só passa quando o servidor definitivo sobe." },
-        { texto: "Ele passa a testar o banco de outro container da mesma rede.", explicacao: "O healthcheck roda dentro do container do banco, e 127.0.0.1 é o próprio container. A diferença é usar TCP em vez do socket." },
+        { texto: "Testar o banco de outro container da mesma rede, e não o próprio.", explicacao: "O healthcheck roda dentro do container do banco, e 127.0.0.1 é o próprio container. A diferença é usar TCP em vez do socket." },
       ],
     },
   ]}
