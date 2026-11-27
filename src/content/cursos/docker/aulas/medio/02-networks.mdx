@@ -1,0 +1,291 @@
+---
+titulo: "Networks: containers conversando entre si"
+resumo: "Por que localhost não funciona entre containers, como uma rede customizada resolve nomes e uma API Node.js falando com o Postgres sem expor o banco."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: cada container tem o próprio `localhost`
+
+Na sua máquina, a API se conecta ao banco em `localhost:5432` e tudo funciona. Coloque a API num container e o banco em outro, e a mesma conexão falha com `ECONNREFUSED`.
+
+O motivo é o isolamento que você já conhece: cada container tem a **própria interface de rede**. O `localhost` de dentro do container da API é o próprio container da API, onde não há Postgres nenhum. É como se a API e o banco estivessem em dois computadores diferentes.
+
+A solução do nível básico, publicar a porta do banco com `-p 127.0.0.1:5432:5432`, também não ajuda aqui: ela liga a porta à **sua máquina**, não ao container da API. E publicar a porta do banco só para que outro container o alcance abre uma porta que ninguém de fora precisa usar.
+
+## O conceito: redes do Docker e DNS interno
+
+Uma **network** do Docker é uma rede virtual privada à qual os containers se conectam. Containers na mesma rede conversam diretamente entre si, em qualquer porta, sem precisar de `-p`. O `-p` serve para outra coisa: deixar a **sua máquina** (ou a rede de fora) alcançar um container.
+
+Toda rede criada por você (uma *user-defined network*) tem um **DNS interno**: um container encontra o outro **pelo nome do container**. Se o banco se chama `db`, a API se conecta em `db:5432`, e o Docker resolve esse nome para o IP interno do container, qualquer que seja ele. Se o container do banco for recriado e ganhar outro IP, o nome continua funcionando.
+
+O Docker tem alguns **drivers** de rede. No dia a dia, você vai encontrar três:
+
+| Driver | O que faz | Quando usar |
+|---|---|---|
+| `bridge` | Rede virtual privada dentro da máquina; é o driver padrão | Quase sempre: API, banco, cache na mesma máquina |
+| `host` | O container usa a rede da máquina diretamente, sem isolamento | Casos específicos de desempenho de rede; no Linux, não há `-p` a fazer |
+| `none` | O container não tem rede nenhuma | Tarefas que não devem acessar a rede, como processar um arquivo |
+
+### A rede padrão não resolve nomes
+
+Quando você roda um container sem `--network`, ele vai para a rede `bridge` **padrão**, criada na instalação do Docker. Ela tem uma diferença crucial em relação às redes que você cria:
+
+| | Rede `bridge` padrão | Rede criada com `docker network create` |
+|---|---|---|
+| Resolução por nome | Não tem; só por IP | Tem, pelo nome do container |
+| Isolamento | Todo container sem `--network` cai nela | Só os containers que você conectar |
+| Recomendação | Evitar para containers que conversam | Usar sempre |
+
+Foi nessa rede padrão que todos os containers do nível básico rodaram. Como nenhum precisava falar com outro, isso não fez diferença até agora.
+
+## A analogia: os apartamentos de um prédio
+
+Pense nos containers como apartamentos de um prédio. Cada um tem a própria porta, e o que acontece num não afeta o outro. Para os moradores se falarem, o prédio tem um interfone: você aperta “apartamento 12” e não precisa saber por qual fio a ligação passa.
+
+A network é o interfone, e o nome do container é o número do apartamento. Já o `-p` é a portaria: só por ela alguém de **fora** do prédio entra, e só nos apartamentos que você autorizou.
+
+## O diagrama: API e banco na mesma rede
+
+```text
+              sua máquina
+                   │  http://localhost:3000
+                   │  (-p 127.0.0.1:3000:3000)
+┌──────────────────┼────────────────────────────────┐
+│ rede app-net     ▼                                │
+│           ┌─────────────┐         ┌─────────────┐ │
+│           │ container   │ db:5432 │ container   │ │
+│           │ api         │────────▶│ db          │ │
+│           └─────────────┘         └─────────────┘ │
+│                                   sem -p: a sua   │
+│                                   máquina e a rede│
+│                                   não alcançam    │
+└───────────────────────────────────────────────────┘
+```
+
+Só a API tem porta publicada. O banco é alcançável apenas de dentro da rede `app-net`, que é o comportamento certo também em produção. Um Redis, uma fila ou um segundo serviço entrariam do mesmo jeito: conectados à rede, sem `-p`, encontrados pelo nome.
+
+## Na prática: uma API Node.js que usa o Postgres
+
+### 1. A API passa a falar com o banco
+
+Parta da pasta `minha-api` do nível básico, com o `Dockerfile` reordenado e o `.dockerignore`. Adicione o driver do Postgres (`pg`) às dependências do `package.json`:
+
+```json
+{
+  "name": "minha-api",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.16.0"
+  }
+}
+```
+
+Atualize o lockfile, com `npm install` se tiver Node na máquina ou com o mesmo container do básico:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app node:24-alpine npm install --package-lock-only
+```
+
+Agora você já sabe ler esse comando: o `-v "$PWD":/app` é um bind mount da pasta atual.
+
+Troque o `server.js` por esta versão, que conta as visitas numa tabela do Postgres:
+
+```js
+const express = require("express");
+const { Pool } = require("pg");
+
+const app = express();
+const porta = process.env.PORT || 3000;
+
+// A string de conexão vem do ambiente, nunca do código
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+// Sem este handler, uma conexão ociosa que cai (o banco reiniciou, por exemplo)
+// derruba o processo inteiro
+pool.on("error", (err) => console.error("Erro em conexão ociosa:", err.message));
+
+app.get("/", (req, res) => {
+  res.json({ mensagem: "API rodando no Docker!", versao: "2.0" });
+});
+
+// No Express 5, um erro numa rota async vira uma resposta 500 automaticamente
+app.get("/visitas", async (req, res) => {
+  await pool.query("INSERT INTO visitas DEFAULT VALUES");
+  const { rows } = await pool.query("SELECT count(*)::int AS total FROM visitas");
+  res.json({ visitas: rows[0].total });
+});
+
+async function iniciar() {
+  // "Migration" mínima: cria a tabela antes de aceitar requisições
+  await pool.query(
+    "CREATE TABLE IF NOT EXISTS visitas (id serial PRIMARY KEY, em timestamptz NOT NULL DEFAULT now())",
+  );
+
+  const server = app.listen(porta, () => {
+    console.log(`Servidor ouvindo na porta ${porta}`);
+  });
+
+  process.on("SIGTERM", () => {
+    console.log("SIGTERM recebido, encerrando");
+    server.close(() => pool.end().then(() => process.exit(0)));
+  });
+}
+
+iniciar().catch((err) => {
+  console.error("Falha ao iniciar:", err);
+  process.exit(1);
+});
+```
+
+Repare que a API **cria a tabela antes de começar a ouvir**, como faria uma ferramenta de migration. Se o banco não estiver acessível nesse momento, ela registra o erro e termina com código 1. Esse detalhe vai importar bastante nas próximas aulas.
+
+Construa a imagem nova. O Dockerfile não muda:
+
+```bash
+docker build -t minha-api:2.0 .
+```
+
+### 2. Crie a rede e suba o banco nela
+
+```bash
+docker network create app-net
+
+docker run -d --name db --network app-net \
+  -e POSTGRES_USER=app \
+  -e POSTGRES_PASSWORD=senha-de-dev \
+  -e POSTGRES_DB=app \
+  -v pgdata:/var/lib/postgresql/data \
+  postgres:17
+```
+
+`POSTGRES_USER` e `POSTGRES_DB` criam um usuário e um banco próprios da aplicação, em vez de usar o superusuário `postgres`. O banco não tem `-p`: nada fora da rede `app-net` o alcança.
+
+Espere o banco ficar pronto. Na primeira subida, a imagem inicializa o diretório de dados e reinicia o servidor, então a mensagem `database system is ready to accept connections` aparece duas vezes; espere a segunda:
+
+```bash
+docker logs db
+```
+
+### 3. Suba a API na mesma rede
+
+```bash
+docker run -d --name api --network app-net -p 127.0.0.1:3000:3000 \
+  -e DATABASE_URL=postgres://app:senha-de-dev@db:5432/app \
+  minha-api:2.0
+
+curl http://localhost:3000/visitas    # {"visitas":1}
+curl http://localhost:3000/visitas    # {"visitas":2}
+```
+
+O host da string de conexão é `db`, o **nome do container** do banco. Quem traduz esse nome para um IP é o DNS interno da rede `app-net`.
+
+<Evolucao
+  de="docker/basico/primeiros-comandos"
+  antes="docker run ... -p 127.0.0.1:5432:5432 postgres:17 (o banco só é alcançável pela porta publicada)"
+  agora="docker network create app-net + --network app-net nos dois containers, banco sem -p"
+>
+A API encontra o banco pelo nome, sem depender de IPs nem de portas publicadas na sua máquina. O banco deixa de ter qualquer porta aberta na sua máquina: só quem está na rede `app-net` chega nele, o que tira o banco do alcance de robôs e de qualquer pessoa na mesma rede Wi-Fi.
+</Evolucao>
+
+### 4. Veja o que acontece fora da rede
+
+Suba uma segunda API **sem** `--network`, ou seja, na rede `bridge` padrão:
+
+```bash
+docker run -d --name api-sem-rede \
+  -e DATABASE_URL=postgres://app:senha-de-dev@db:5432/app \
+  minha-api:2.0
+
+docker logs api-sem-rede
+docker rm api-sem-rede
+```
+
+O log mostra `Falha ao iniciar: Error: getaddrinfo ENOTFOUND db`: na rede padrão não há DNS que resolva `db`, e a API termina com erro (o `docker rm` funciona sem `-f` porque o container já parou). Trocar `db` por `localhost` na string de conexão daria `ECONNREFUSED`: o `localhost` seria o próprio container da API.
+
+### 5. Inspecione a rede
+
+```bash
+docker network ls                    # lista as redes: bridge, host, none e a app-net
+docker network inspect app-net       # mostra a configuração e os containers conectados, com os IPs
+```
+
+Para testar a resolução de nomes sem depender da sua aplicação, rode um container descartável na mesma rede:
+
+```bash
+docker run --rm --network app-net alpine ping -c 1 db
+```
+
+Um container que já existe pode ser ligado e desligado de uma rede sem ser recriado, e pode estar em várias redes ao mesmo tempo:
+
+```bash
+docker network connect app-net outro-container
+docker network disconnect app-net outro-container
+```
+
+Em arquiteturas maiores, isso permite separar redes: o proxy e a API numa rede, a API e o banco em outra, e o proxy sem nenhum caminho até o banco.
+
+<Callout tipo="dica">
+Para um container alcançar um serviço que roda **na sua máquina**, fora do Docker (um banco instalado localmente, por exemplo), use o nome `host.docker.internal`. Ele já existe no Docker Desktop; no Linux, adicione `--add-host=host.docker.internal:host-gateway` ao `docker run`.
+</Callout>
+
+### 6. Limpe tudo
+
+```bash
+docker stop api db
+docker rm api db
+docker network rm app-net
+docker volume rm pgdata
+```
+
+Uma rede só pode ser removida quando não há containers conectados a ela, por isso ela sai depois dos containers.
+
+### E em Python
+
+Nada muda na parte Docker: a rede, os nomes e a variável `DATABASE_URL` são os mesmos. Muda só o driver. Com o `psycopg`, por exemplo, a conexão é `psycopg.connect(os.environ["DATABASE_URL"])`, e o host `db` é resolvido pela mesma rede. Em qualquer stack, a regra é ler o endereço do banco de uma variável de ambiente, e não deixá-lo fixo no código.
+
+## Resumo
+
+- Cada container tem a própria interface de rede: `localhost` dentro dele é ele mesmo.
+- Containers na mesma **network** conversam diretamente, em qualquer porta, sem `-p`. O `-p` é só para quem está fora.
+- Numa rede criada com `docker network create`, um container encontra o outro **pelo nome do container**, graças ao DNS interno. Na rede `bridge` padrão, isso não funciona.
+- Só publique a porta do serviço que precisa ser acessado de fora (a API). O banco fica na rede, sem `-p`.
+- `docker network ls`, `inspect`, `connect` e `disconnect` cobrem o dia a dia; um `alpine` descartável com `ping` testa a resolução de nomes.
+
+<Quiz
+  id="docker/medio/networks"
+  perguntas={[
+    {
+      enunciado: "A API roda no container api e o Postgres no container db, ambos na mesma rede criada com docker network create. Qual host a API deve usar na string de conexão?",
+      alternativas: [
+        { texto: "localhost, porque os dois containers estão na mesma rede.", explicacao: "Mesmo na mesma rede, o localhost de cada container é ele próprio. A conexão iria para o container da API, onde não há Postgres." },
+        { texto: "db, o nome do container, que o DNS da rede resolve.", correta: true, explicacao: "Redes criadas por você têm DNS interno: o nome do container vira o IP dele, mesmo que o container seja recriado." },
+        { texto: "O IP do container db, visto no docker network inspect.", explicacao: "Funcionaria até o container ser recriado e ganhar outro IP. O nome é estável; o IP, não." },
+      ],
+    },
+    {
+      enunciado: "Por que é uma boa prática não publicar a porta do banco (-p 5432:5432) quando só a API precisa dele?",
+      alternativas: [
+        { texto: "Porque, com -p, a API não consegue mais se conectar pelo nome do container.", explicacao: "O -p não interfere na rede interna: a API continuaria conectando em db:5432. O problema é outro." },
+        { texto: "Porque o -p faz o Postgres ficar mais lento para as conexões internas.", explicacao: "As conexões entre containers não passam pela porta publicada, então não há diferença de desempenho." },
+        { texto: "Porque a porta publicada expõe o banco para fora da rede Docker.", correta: true, explicacao: "Sem o 127.0.0.1, qualquer máquina da rede alcança o banco. Se ninguém de fora precisa dele, a porta só aumenta a superfície de ataque." },
+      ],
+    },
+    {
+      enunciado: "Você subiu db e api com docker run, sem --network, e a API registra getaddrinfo ENOTFOUND db. O que está errado?",
+      alternativas: [
+        { texto: "Os dois estão na rede bridge padrão, que não resolve nomes de containers.", correta: true, explicacao: "Só redes criadas por você têm DNS interno. Crie uma com docker network create e conecte os dois a ela." },
+        { texto: "Falta publicar a porta do banco com -p para a API encontrá-lo.", explicacao: "O -p liga o container à sua máquina, não a outros containers. O ENOTFOUND é falha de resolução de nome." },
+        { texto: "O banco ainda está iniciando e o nome db só é registrado no final.", explicacao: "O nome existe assim que o container entra numa rede com DNS. Banco iniciando daria ECONNREFUSED, não ENOTFOUND." },
+      ],
+    },
+  ]}
+/>

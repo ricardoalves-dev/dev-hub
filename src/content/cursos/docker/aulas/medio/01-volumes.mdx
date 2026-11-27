@@ -1,0 +1,286 @@
+---
+titulo: "Volumes: dados que sobrevivem ao container"
+resumo: "Por que os dados de um container somem com ele, como named volumes, bind mounts e tmpfs resolvem isso e um Postgres que guarda os dados entre containers."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: o container leva os dados junto
+
+No nível básico você subiu um Postgres com um único comando:
+
+```bash
+docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 postgres:17
+```
+
+Crie tabelas, insira dados, trabalhe o dia inteiro nele. Basta um `docker stop pg` (que, com o `--rm`, também remove o container) e tudo some. Sem o `--rm`, o resultado é o mesmo no primeiro `docker rm`.
+
+O motivo você já conhece da [primeira aula do básico](/dev-hub/cursos/docker/basico/imagens-containers-registry/): o que o processo grava vai para a **camada gravável** do container, e essa camada existe só enquanto o container existe. Isso é ótimo para a aplicação, que deve ser descartável e recriada a partir da imagem a qualquer momento. Para um banco de dados, é inaceitável.
+
+Você precisa separar duas coisas que até aqui andavam juntas: o **container**, que é descartável, e os **dados**, que não são.
+
+## O conceito: um volume vive fora do container
+
+Um **volume** é um diretório que o Docker monta dentro do container, mas cujo conteúdo fica **fora** da camada gravável. O container lê e grava nele como em qualquer pasta. Quando o container é removido, o volume continua lá, e outro container pode montá-lo e encontrar os dados intactos.
+
+Existem três formas de montar algo dentro de um container:
+
+| Tipo | Onde os dados ficam | Uso típico |
+|---|---|---|
+| **Named volume** | Em uma área gerenciada pelo Docker, identificada por um nome | Dados de banco, uploads, qualquer coisa que precise persistir |
+| **Bind mount** | Em uma pasta da sua máquina que você escolhe | Desenvolvimento: editar o código no seu editor e o container ver na hora |
+| **tmpfs** | Na memória RAM, nunca no disco | Arquivos temporários ou sensíveis que não devem ser gravados |
+
+Em todos os casos a sintaxe mais comum é a flag `-v` do `docker run`, no formato `origem:destino`:
+
+```text
+-v pgdata:/var/lib/postgresql/data
+   └─┬──┘ └──────────┬───────────┘
+     │               └── caminho DENTRO do container
+     └────────────────── nome do volume (ou um caminho da sua máquina, no bind mount)
+```
+
+Se a origem é um **nome** (`pgdata`), é um named volume, e o Docker o cria na hora se ainda não existir. Se é um **caminho** (`/home/voce/projeto` ou `"$PWD"`), é um bind mount.
+
+## A analogia: o quadro branco e o caderno
+
+Um container sem volume é como o quadro branco de uma sala de reunião. Você escreve, discute, preenche tudo, e no fim do dia a equipe de limpeza apaga o quadro. Quem quiser guardar o conteúdo precisa passar para um caderno, que sai da sala com você.
+
+O volume é o caderno. A sala (o container) pode ser desmontada e montada de novo; o caderno continua com tudo o que foi escrito e vai para a próxima reunião.
+
+## O diagrama: com e sem volume
+
+```text
+     SEM VOLUME                              COM VOLUME
+
+┌───────────────────────┐            ┌───────────────────────┐
+│ container pg          │            │ container pg          │
+│                       │            │                       │
+│ /var/lib/postgresql/  │            │ /var/lib/postgresql/  │
+│   data  (camada       │            │   data ──────┐        │
+│   gravável)           │            └──────────────┼────────┘
+└───────────────────────┘                           │ montado
+           │                                        ▼
+       docker rm                          ┌───────────────────┐
+           ▼                              │ volume pgdata     │
+   os dados vão junto                     │ (gerenciado pelo  │
+                                          │  Docker)          │
+                                          └───────────────────┘
+                                         docker rm no container:
+                                         o volume continua lá
+```
+
+## Na prática
+
+### 1. Um Postgres que não perde os dados
+
+Crie o volume e suba o Postgres montando-o no diretório onde a imagem oficial guarda os dados:
+
+```bash
+docker volume create pgdata
+
+docker run -d --name pg \
+  -e POSTGRES_PASSWORD=dev \
+  -v pgdata:/var/lib/postgresql/data \
+  postgres:17
+```
+
+O `docker volume create` é opcional, já que o `-v` cria o volume se ele não existir, mas deixa a intenção explícita. Repare também que não há `-p`: você vai acessar o banco pelo `psql` que já vem na imagem, então não há motivo para publicar a porta.
+
+Espere alguns segundos (o `docker logs pg` mostra `database system is ready to accept connections` quando o banco termina de iniciar) e abra o `psql`:
+
+```bash
+docker exec -it pg psql -U postgres
+```
+
+Dentro do `psql`, crie uma tabela e alguns dados:
+
+```sql
+CREATE TABLE usuarios (id serial PRIMARY KEY, nome text NOT NULL);
+INSERT INTO usuarios (nome) VALUES ('Maria'), ('João');
+SELECT * FROM usuarios;
+\q
+```
+
+Agora remova o container. O `docker stop` dá ao Postgres a chance de desligar direito antes do `docker rm`:
+
+```bash
+docker stop pg
+docker rm pg
+```
+
+Suba um container **novo**, com outro nome, montando o **mesmo** volume:
+
+```bash
+docker run -d --name pg2 \
+  -e POSTGRES_PASSWORD=dev \
+  -v pgdata:/var/lib/postgresql/data \
+  postgres:17
+
+docker exec -it pg2 psql -U postgres -c 'SELECT * FROM usuarios;'
+```
+
+```text
+ id | nome
+----+-------
+  1 | Maria
+  2 | João
+(2 rows)
+```
+
+O container é outro; os dados são os mesmos. É exatamente isso que acontece quando você atualiza a imagem do banco para uma versão de correção: o container antigo é removido, o novo monta o volume e continua de onde o outro parou.
+
+<Evolucao
+  de="docker/basico/primeiros-comandos"
+  antes="docker run --rm ... postgres:17 (dados na camada gravável do container)"
+  agora="docker run -v pgdata:/var/lib/postgresql/data ... postgres:17"
+>
+Os dados deixam de depender do ciclo de vida do container. Você pode parar, remover, recriar e atualizar o container do banco sem perder uma linha, porque o que importa fica no volume `pgdata`.
+</Evolucao>
+
+### 2. Gerenciando volumes
+
+| Comando | O que faz |
+|---|---|
+| `docker volume ls` | Lista os volumes |
+| `docker volume inspect pgdata` | Mostra detalhes, como o `Mountpoint` onde os dados ficam |
+| `docker volume rm pgdata` | Remove o volume e **todos os dados dele**; falha se algum container, mesmo parado, o usa |
+| `docker volume prune` | Remove volumes que nenhum container usa (por padrão, só os anônimos; `-a` inclui os nomeados) |
+
+O `Mountpoint` do `inspect` é algo como `/var/lib/docker/volumes/pgdata/_data`. No macOS e no Windows esse caminho fica dentro da VM Linux do Docker Desktop, não na sua máquina, e você não precisa mexer nele: o acesso aos dados é sempre por um container.
+
+<Callout tipo="atencao">
+Um volume não é backup. Ele sobrevive ao container, mas não a um `docker volume rm`, a um disco que falha ou a um `DROP TABLE`. Para o Postgres, o backup é um dump lógico, por exemplo `docker exec pg2 pg_dump -U postgres postgres > backup.sql` no bash, guardado em outro lugar.
+</Callout>
+
+Encerre o exemplo e apague o volume, que não será reaproveitado nas próximas aulas:
+
+```bash
+docker stop pg2
+docker rm pg2
+docker volume rm pgdata
+```
+
+### 3. Bind mount: o container enxerga o seu código
+
+Até aqui, toda mudança no `server.js` exigia um `docker build` novo. No desenvolvimento, isso é lento. Com um **bind mount**, você monta a pasta do projeto dentro do container, e o que você edita no seu editor aparece lá na hora.
+
+Na pasta `minha-api` do nível básico, com a imagem `minha-api:1.1` construída:
+
+```bash
+docker run -d --rm --name api-dev -p 127.0.0.1:3000:3000 \
+  -v "$PWD":/app \
+  -v /app/node_modules \
+  minha-api:1.1 node --watch server.js
+```
+
+No PowerShell, use `"${PWD}"` e troque o `\` do fim das linhas pela crase, como no básico.
+
+Três coisas acontecem aqui:
+
+- `-v "$PWD":/app` monta a pasta atual sobre o `/app` da imagem. O código que o container executa passa a ser o da sua máquina, não o que foi copiado no build.
+- `-v /app/node_modules` cria um **volume anônimo** (sem nome) só para `node_modules`. Sem ele, o bind mount esconderia o `node_modules` instalado na imagem pelo `npm ci`, e o container veria a pasta da sua máquina, que talvez nem exista ou foi instalada para outro sistema operacional. Um volume novo e vazio é preenchido com o conteúdo que a imagem tem naquele caminho, então o container fica com as dependências da imagem.
+- `node --watch server.js` substitui o `CMD`. O modo watch, nativo do Node (estável desde a versão 22), reinicia o processo quando um arquivo muda.
+
+Altere a mensagem no `server.js`, salve e confira:
+
+```bash
+docker logs api-dev      # o Node avisa que reiniciou
+curl http://localhost:3000
+docker stop api-dev      # com --rm, o volume anônimo é removido junto
+```
+
+<Callout tipo="atencao">
+No Windows, o bind mount de uma pasta em `C:\` é bem mais lento que no Linux, e o container pode não ser avisado das mudanças nos arquivos, o que deixa o `--watch` sem efeito. Mantenha o projeto dentro do sistema de arquivos do WSL (por exemplo, `~/projetos`) e rode os comandos de lá. No macOS, funciona, mas também é mais lento que um named volume.
+</Callout>
+
+O bind mount é uma ferramenta de **desenvolvimento**. Em produção, o código vai dentro da imagem, construída e versionada; montar a pasta do servidor dentro do container traria de volta o “na minha máquina funciona”. Outro uso comum é montar um arquivo de configuração só para leitura, com o sufixo `:ro`, por exemplo `-v "$PWD/nginx.conf":/etc/nginx/conf.d/default.conf:ro`.
+
+<Callout tipo="dica">
+Em Python, o equivalente é montar o código e usar o reload do framework, como `flask run --debug` ou `uvicorn --reload`. Em Go ou Java, que compilam antes de rodar, ferramentas como `air` (Go) ou o devtools do Spring fazem o papel do `--watch`.
+</Callout>
+
+### 4. tmpfs: dados que nunca tocam o disco
+
+```bash
+docker run -d --rm --name api-tmp --tmpfs /tmp minha-api:1.1
+docker exec api-tmp df -h /tmp    # o sistema de arquivos aparece como tmpfs
+docker stop api-tmp
+```
+
+O `/tmp` desse container fica na memória. O conteúdo some quando o container para e nunca é gravado em disco, o que serve para arquivos temporários ou sensíveis, como um token baixado na inicialização. O tamanho conta como memória usada pelo container.
+
+### Por que os dados “somem” se a imagem do Postgres declara um volume
+
+O Dockerfile da imagem oficial do Postgres tem a instrução `VOLUME /var/lib/postgresql/data`. Quando você roda o container sem `-v`, o Docker cria um **volume anônimo** para esse caminho, com um nome aleatório como `3f9a1c…`. Os dados vão para ele, e não para a camada gravável, mas na prática se perdem do mesmo jeito:
+
+- com `--rm`, o volume anônimo é removido junto com o container;
+- sem `--rm`, ele fica órfão depois do `docker rm`. Um container novo cria **outro** volume anônimo, vazio, e os anteriores se acumulam no `docker volume ls`.
+
+Por isso, para dados que importam, dê sempre um nome ao volume. O `VOLUME` no seu próprio Dockerfile tem o mesmo efeito: ele documenta que o caminho guarda dados, mas é o `-v nome:caminho` (ou o Compose, nas próximas aulas) que garante a persistência.
+
+<Callout tipo="atencao">
+O caminho de dados do Postgres mudou na imagem `postgres:18`: a partir dela, o volume deve ser montado em `/var/lib/postgresql`, e não mais em `/var/lib/postgresql/data`. Este curso usa o `postgres:17`. Ao trocar de versão principal de qualquer imagem de banco, leia a documentação dela no Docker Hub antes, porque montar o volume no caminho errado pode fazer o banco gravar os dados fora dele, ou se recusar a iniciar.
+</Callout>
+
+### `-v` ou `--mount`
+
+A flag `--mount` faz o mesmo que o `-v`, com uma sintaxe mais explícita:
+
+```bash
+docker run -d --name pg \
+  -e POSTGRES_PASSWORD=dev \
+  --mount type=volume,source=pgdata,target=/var/lib/postgresql/data \
+  postgres:17
+```
+
+A diferença prática está no bind mount: se a pasta da sua máquina não existir, o `-v` cria uma pasta vazia (e o container sobe sem os arquivos que você esperava), enquanto o `--mount` falha com um erro. Os dois funcionam; o `-v` é o mais visto em documentação, e no Compose você vai usar uma sintaxe própria.
+
+## Resumo
+
+- A camada gravável morre com o container. Dados que precisam sobreviver vão para um **volume**, montado com `-v origem:destino`.
+- **Named volume** (`-v pgdata:/caminho`) é o padrão para dados de banco: o Docker gerencia onde eles ficam, e qualquer container novo pode montá-lo.
+- **Bind mount** (`-v "$PWD":/app`) espelha uma pasta da sua máquina; serve para desenvolvimento com `node --watch`, com um volume anônimo protegendo o `node_modules` da imagem.
+- **tmpfs** guarda dados só na memória.
+- Sem `-v`, imagens como a do Postgres criam volumes anônimos, que se perdem com `--rm` ou ficam órfãos. Dê nome aos volumes que importam, e lembre que volume não é backup.
+
+<Quiz
+  id="docker/medio/volumes"
+  perguntas={[
+    {
+      enunciado: "Você subiu um MySQL com docker run -d --name mysql ... mysql:8, sem -v, inseriu dados e rodou docker rm -f mysql. Ao subir um container novo da mesma imagem, os dados estão lá?",
+      alternativas: [
+        { texto: "Sim, porque a imagem do MySQL declara um VOLUME e os dados ficam salvos nele.", explicacao: "Os dados foram para um volume anônimo, mas o container novo cria outro volume anônimo, vazio. O antigo fica órfão." },
+        { texto: "Não: o container novo recebe um volume vazio, e o antigo fica órfão.", correta: true, explicacao: "Sem um nome, nada liga o container novo ao volume antigo. Para reaproveitar os dados, use -v nome:/var/lib/mysql nos dois." },
+        { texto: "Sim, desde que o container novo use o mesmo nome mysql.", explicacao: "O nome do container não tem relação com os volumes. O que liga um container aos dados é montar o mesmo volume nomeado." },
+      ],
+    },
+    {
+      enunciado: "No comando -v pgdata:/var/lib/postgresql/data, o que representa cada parte?",
+      alternativas: [
+        { texto: "pgdata é uma pasta relativa da sua máquina; o resto é o caminho no container.", explicacao: "Um nome sem barra nem ponto é tratado como named volume, não como pasta. Para um bind mount, a origem precisa ser um caminho, como \"$PWD\"." },
+        { texto: "pgdata é o caminho dentro do container; o resto é onde os dados ficam no host.", explicacao: "Está invertido: a origem vem antes dos dois-pontos e o destino no container vem depois." },
+        { texto: "pgdata é o nome do volume; /var/lib/postgresql/data é o caminho no container.", correta: true, explicacao: "Formato origem:destino. O Docker cria o volume pgdata se ele ainda não existir." },
+      ],
+    },
+    {
+      enunciado: "Qual tipo de montagem é o indicado para editar o código no seu editor e o container ver a mudança na hora?",
+      alternativas: [
+        { texto: "Bind mount da pasta do projeto, por exemplo -v \"$PWD\":/app.", correta: true, explicacao: "O container passa a ler os arquivos direto da sua máquina. Com node --watch, o processo reinicia a cada mudança." },
+        { texto: "Named volume montado em /app, por exemplo -v codigo:/app.", explicacao: "O named volume fica na área do Docker, não na sua pasta. As edições do seu editor não chegam nele." },
+        { texto: "tmpfs em /app, para o código ficar em memória e carregar mais rápido.", explicacao: "O tmpfs começa vazio e não tem ligação com os seus arquivos. Além disso, tudo nele some quando o container para." },
+      ],
+    },
+    {
+      enunciado: "No bind mount da aula, para que serve o -v /app/node_modules logo depois de -v \"$PWD\":/app?",
+      alternativas: [
+        { texto: "Para copiar o node_modules da sua máquina para dentro do container.", explicacao: "É o contrário: ele impede que a pasta da sua máquina seja usada, mantendo as dependências instaladas na imagem." },
+        { texto: "Para manter o node_modules da imagem, que o bind mount esconderia.", correta: true, explicacao: "O volume anônimo é montado sobre aquele caminho e preenchido com o conteúdo da imagem, então o container usa as dependências do npm ci." },
+        { texto: "Para o npm ci rodar de novo a cada vez que o container iniciar.", explicacao: "Nenhum volume executa comandos. O npm ci roda no build; o volume só preserva o resultado dele." },
+      ],
+    },
+  ]}
+/>

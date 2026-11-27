@@ -1,0 +1,295 @@
+---
+titulo: "Docker Compose: a stack inteira em um arquivo"
+resumo: "Troque a sequência de docker network create, docker volume e docker run cheios de flags por um compose.yaml versionado, que sobe API e banco com um comando."
+duracao: "30 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: comandos demais para lembrar
+
+Para subir a API e o banco da [aula anterior](/dev-hub/cursos/docker/medio/networks/), você precisou de tudo isto, nesta ordem:
+
+```bash
+docker build -t minha-api:2.0 .
+docker network create app-net
+
+docker run -d --name db --network app-net \
+  -e POSTGRES_USER=app \
+  -e POSTGRES_PASSWORD=senha-de-dev \
+  -e POSTGRES_DB=app \
+  -v pgdata:/var/lib/postgresql/data \
+  postgres:17
+
+docker run -d --name api --network app-net -p 127.0.0.1:3000:3000 \
+  -e DATABASE_URL=postgres://app:senha-de-dev@db:5432/app \
+  minha-api:2.0
+```
+
+E mais quatro comandos para desmontar tudo no fim. São flags fáceis de errar, uma ordem que precisa ser respeitada, e nada disso está no repositório. Um dev novo no time depende de alguém lhe passar os comandos certos, e qualquer diferença (um `-v` esquecido, uma rede com outro nome) gera um ambiente diferente. Com um Redis e um worker na stack, a lista dobra.
+
+## O conceito: o ambiente descrito em YAML
+
+O **Docker Compose** lê um arquivo YAML, o `compose.yaml`, que **descreve** a stack: quais serviços existem, de que imagem cada um parte, que portas, variáveis, volumes e redes cada um usa. Com o arquivo na raiz do projeto, um único comando cria o que falta e sobe tudo:
+
+```bash
+docker compose up
+```
+
+Você não diz ao Compose **o que fazer** (crie a rede, depois o volume, depois o banco); você diz **como o ambiente deve ser**, e ele calcula os passos. Rodar o `up` de novo com nada alterado não muda nada; alterar uma linha recria só o serviço afetado.
+
+O arquivo tem três blocos principais:
+
+| Bloco | O que descreve | Equivale a |
+|---|---|---|
+| `services` | Cada container da stack, com imagem, portas, variáveis, volumes e redes | `docker run` |
+| `volumes` | Os named volumes usados pelos serviços | `docker volume create` |
+| `networks` | As redes às quais os serviços se conectam | `docker network create` |
+
+Cada serviço vira um ou mais containers, e o **nome do serviço** é o nome pelo qual os outros serviços o encontram na rede.
+
+<Callout tipo="atencao">
+O Compose atual é o **v2**, um plugin do próprio Docker: o comando é `docker compose`, com espaço. O antigo `docker-compose`, com hífen, é a v1, que não recebe mais atualizações. Pelo mesmo motivo, o nome preferido do arquivo é `compose.yaml` (o `docker-compose.yml` ainda é aceito), e a chave `version:` no topo é obsoleta: o Compose v2 a ignora e avisa que ela pode ser removida. Muito material na internet ainda usa as duas formas antigas.
+</Callout>
+
+## A analogia: o manual de montagem
+
+Subir a stack com `docker run` é como montar um móvel com alguém lendo as instruções em voz alta: funciona se ninguém pular uma etapa, e no dia seguinte ninguém lembra o que foi feito. O `compose.yaml` é o manual impresso, com a lista de peças e o desenho do móvel pronto. Qualquer pessoa monta igual, quantas vezes quiser, e o manual fica guardado junto com o móvel, no repositório.
+
+## O diagrama: do arquivo aos recursos
+
+```text
+compose.yaml                         docker compose up -d
+┌───────────────────────┐
+│ services:             │      ┌──────────────────────────────────┐
+│   api:  build: .      │ ───▶ │ imagem minha-api-api (build)     │
+│   db:   postgres:17   │      │ container minha-api-api-1        │
+│ volumes:              │      │ container minha-api-db-1         │
+│   pgdata:             │ ───▶ │ volume    minha-api_pgdata       │
+│ networks:             │      │ rede      minha-api_backend      │
+│   backend:            │ ───▶ └──────────────────────────────────┘
+└───────────────────────┘        prefixo = nome do projeto
+                                 (por padrão, o nome da pasta)
+```
+
+Todos os recursos recebem o **nome do projeto** como prefixo, que por padrão é o nome da pasta onde está o `compose.yaml`. É isso que permite ter dois projetos com um serviço `db` e um volume `pgdata` cada, sem conflito.
+
+## Na prática: a API e o banco em um `compose.yaml`
+
+### 1. O arquivo
+
+Na pasta `minha-api` da aula anterior, ao lado do Dockerfile, crie o `compose.yaml`:
+
+```yaml
+services:
+  api:
+    build: .                       # constrói a imagem a partir do Dockerfile desta pasta
+    ports:
+      - "127.0.0.1:3000:3000"      # a única porta publicada, só para a sua máquina
+    environment:
+      DATABASE_URL: postgres://app:senha-de-dev@db:5432/app
+    depends_on:
+      - db                         # sobe o banco antes da API
+    networks:
+      - backend
+
+  db:
+    image: postgres:17             # imagem pronta, do Docker Hub
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: senha-de-dev
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+    # sem "ports": o banco só é alcançável pela rede backend
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+```
+
+Cada chave corresponde a uma flag que você já usou:
+
+| `docker run` | `compose.yaml` |
+|---|---|
+| `docker build -t ... .` e a imagem no `run` | `build: .` |
+| a imagem no fim do comando | `image: postgres:17` |
+| `-p 127.0.0.1:3000:3000` | `ports: ["127.0.0.1:3000:3000"]` |
+| `-e CHAVE=valor` | `environment:` (mapa `CHAVE: valor` ou lista `- CHAVE=valor`) |
+| `-v pgdata:/var/lib/...` | `volumes:` no serviço, e o volume declarado no bloco `volumes` |
+| `--network backend` | `networks:` no serviço, e a rede declarada no bloco `networks` |
+| `--name db` | o nome do serviço |
+
+Coloque as portas sempre entre aspas, como recomenda a documentação do Compose. Sem elas, parsers YAML mais antigos interpretam alguns valores com dois-pontos, como `22:22`, como números na base 60.
+
+<Callout tipo="dica">
+O Compose cria uma rede padrão (`<projeto>_default`) mesmo que você não declare nenhuma, e nela os serviços já se encontram pelo nome. Declarar a rede `backend` explicitamente deixa a topologia visível no arquivo e permite separar redes quando a stack cresce, como um proxy que enxerga a API mas não o banco. É também o que o projeto final do curso pede.
+</Callout>
+
+<Callout tipo="atencao">
+A senha está escrita direto no `compose.yaml`, que vai para o Git. Para um ambiente local com uma senha de mentira, isso ainda é tolerável, mas não é como se faz. A [próxima aula](/dev-hub/cursos/docker/medio/variaveis-de-ambiente/) tira as credenciais do arquivo.
+</Callout>
+
+### 2. Suba a stack
+
+Se os containers, a rede e o volume da aula anterior ainda existem, remova-os antes (os comandos estão no fim da aula). Depois:
+
+```bash
+docker compose up -d --build
+```
+
+O `-d` devolve o terminal, como no `docker run`. Sem ele, o Compose fica em primeiro plano mostrando os logs de todos os serviços, cada linha prefixada com o nome do container, e o `Ctrl+C` para a stack. As duas formas funcionam; no dia a dia, o `-d` com `docker compose logs -f` é mais prático. O `--build` reconstrói a imagem da API antes de subir; sem ele, o Compose só constrói se a imagem ainda não existir.
+
+Veja o estado dos serviços:
+
+```bash
+docker compose ps
+```
+
+E aqui é bem provável que você encontre um problema: a API não aparece na lista, que por padrão mostra só os containers rodando. O `docker compose ps -a` mostra o container `minha-api-api-1` com status `Exited (1)`, e os logs explicam:
+
+```bash
+docker compose logs api
+```
+
+```text
+api-1  | Falha ao iniciar: Error: connect ECONNREFUSED 172.18.0.2:5432
+```
+
+O IP varia. O `depends_on` fez o banco **iniciar** antes da API, mas não esperou o banco ficar **pronto**. Na primeira subida, o Postgres leva alguns segundos para inicializar o volume vazio, e a API tentou criar a tabela antes disso. Por enquanto, rode o `up` de novo; o Compose sobe só o que está parado, e desta vez o banco já está pronto:
+
+```bash
+docker compose up -d
+curl http://localhost:3000/visitas    # {"visitas":1}
+```
+
+Resolver isso de verdade, sem depender de sorte, é o assunto da [última aula do nível](/dev-hub/cursos/docker/medio/healthcheck-depends-on/).
+
+<Evolucao
+  de="docker/basico/primeiros-comandos"
+  antes="docker network create + docker run do banco + docker build + docker run da API, cada um com suas flags"
+  agora="compose.yaml versionado + docker compose up -d"
+>
+O ambiente inteiro fica descrito em um arquivo que vai para o Git, passa por code review e sobe igual em qualquer máquina com um comando. Rede e volume são criados sozinhos, e desmontar tudo também é um comando só. O onboarding de um dev novo vira `git clone` seguido de `docker compose up -d`.
+</Evolucao>
+
+### 3. Os comandos do dia a dia
+
+Todos rodam na pasta do `compose.yaml` e usam **nomes de serviço** (`api`, `db`), não nomes de container:
+
+| Comando | O que faz |
+|---|---|
+| `docker compose up -d` | Cria o que falta e sobe tudo em segundo plano; recria só os serviços cuja configuração mudou |
+| `docker compose up -d --build` | Igual, mas reconstrói as imagens dos serviços com `build` antes |
+| `docker compose up -d --build api` | Reconstrói e recria **só** a API, sem mexer no banco |
+| `docker compose ps` | Lista os serviços do projeto e o estado de cada um; `-a` inclui os parados |
+| `docker compose logs -f api` | Acompanha os logs de um serviço; sem o nome, de todos |
+| `docker compose exec db psql -U app -d app` | Roda um comando dentro de um serviço que está rodando |
+| `docker compose stop` | Para os containers, mas não remove nada |
+| `docker compose start` | Inicia de novo os containers parados |
+| `docker compose down` | Para e **remove** containers e redes; os volumes **ficam** |
+| `docker compose down -v` | Remove também os volumes declarados: **apaga os dados do banco** |
+| `docker compose config` | Mostra o arquivo final, já validado e com os valores resolvidos |
+
+Confira que os dados estão no volume e sobrevivem ao `down`:
+
+```bash
+docker compose exec db psql -U app -d app -c 'SELECT count(*) FROM visitas;'
+docker compose down
+docker compose up -d
+curl http://localhost:3000/visitas    # a contagem continua de onde parou
+```
+
+Desta vez a API quase sempre sobe: o volume já está inicializado, e o banco fica pronto em um ou dois segundos. Mas “quase sempre” é a palavra-chave: continua sendo uma corrida entre o Postgres e o Node, e numa máquina lenta ou num CI a API ainda pode cair. Do mesmo jeito, o `curl` logo depois do `up -d` pode falhar se a API não terminou de iniciar; espere um segundo e repita.
+
+<Callout tipo="nunca">
+Nunca rode `docker compose down -v` num ambiente cujos dados você quer manter. O `-v` remove os named volumes do projeto, e não há lixeira. No dia a dia, `down` sem flags basta.
+</Callout>
+
+<Callout tipo="dica">
+Evite a chave `container_name`, comum em exemplos antigos. Com ela, o container deixa de ter o prefixo do projeto, o que causa conflito se dois projetos usarem o mesmo nome e impede rodar mais de uma réplica do serviço. Os serviços já se encontram pelo nome do serviço, sem precisar dela.
+</Callout>
+
+### 4. Um arquivo extra para desenvolvimento
+
+O bind mount com `node --watch` da [aula de volumes](/dev-hub/cursos/docker/medio/volumes/) também cabe no Compose. Em vez de alterar o `compose.yaml`, que descreve o ambiente “de verdade”, crie um `compose.dev.yaml` só com o que muda no desenvolvimento:
+
+```yaml
+services:
+  api:
+    command: ["node", "--watch", "server.js"]
+    volumes:
+      - .:/app               # o código da sua máquina
+      - /app/node_modules    # mantém as dependências da imagem
+```
+
+E passe os dois arquivos ao Compose. O segundo é mesclado sobre o primeiro, serviço por serviço:
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+```
+
+Se você adicionar uma dependência, reconstrua com `--build` e acrescente `-V` (`--renew-anon-volumes`): sem ele, o Compose reaproveita o volume anônimo antigo do `node_modules`, que não tem a dependência nova.
+
+O Compose também lê sozinho um arquivo chamado `compose.override.yaml`, se ele existir ao lado do `compose.yaml`. É prático, mas fácil de esquecer que está ali; o `-f` explícito deixa claro o que está sendo usado.
+
+### 5. Limpe a stack
+
+```bash
+docker compose down
+```
+
+Os containers e a rede somem; o volume `minha-api_pgdata` fica, e a próxima aula continua a partir dele.
+
+## Resumo
+
+- O `compose.yaml` descreve a stack de forma declarativa: `services`, `volumes` e `networks`. Ele vai para o Git com o código.
+- Use o Compose v2: `docker compose` com espaço, arquivo `compose.yaml`, sem `version:`.
+- Cada serviço é encontrado pelos outros pelo **nome do serviço**; os recursos recebem o nome do projeto (a pasta) como prefixo.
+- `up -d` sobe, `up -d --build` reconstrói, `logs -f`, `exec` e `ps` inspecionam, `down` remove containers e redes mantendo os volumes, `down -v` apaga também os dados.
+- O `depends_on` simples só garante a **ordem de início**, não que o banco esteja pronto.
+- Ajustes de desenvolvimento, como bind mount e `--watch`, ficam num arquivo extra combinado com `-f`.
+
+<Quiz
+  id="docker/medio/docker-compose"
+  perguntas={[
+    {
+      enunciado: "Qual é a diferença entre docker compose stop e docker compose down?",
+      alternativas: [
+        { texto: "stop para e remove os containers; down também apaga os volumes.", explicacao: "O stop não remove nada, e o down mantém os volumes. Quem apaga volumes é o down -v." },
+        { texto: "stop só para os containers; down para e remove containers e redes.", correta: true, explicacao: "Depois do stop, um start retoma os mesmos containers. Depois do down, o up cria containers novos, que reaproveitam os volumes." },
+        { texto: "Os dois fazem o mesmo; down é só o nome novo do stop no Compose v2.", explicacao: "São comandos diferentes nas duas versões: um só para, o outro remove containers e redes." },
+      ],
+    },
+    {
+      enunciado: "Você alterou o código da API e quer reconstruir e recriar só ela, sem mexer no banco. Qual comando?",
+      alternativas: [
+        { texto: "docker compose restart api", explicacao: "O restart reinicia o mesmo container, com a imagem antiga. O código novo só entra com um build." },
+        { texto: "docker compose down seguido de docker compose up -d", explicacao: "Isso recria a stack inteira, inclusive o banco, e ainda não reconstrói a imagem da API." },
+        { texto: "docker compose up -d --build api", correta: true, explicacao: "O --build reconstrói a imagem, e o nome do serviço restringe o build e a recriação à API." },
+      ],
+    },
+    {
+      enunciado: "No compose.yaml da aula, a API tem depends_on: [db]. Mesmo assim, na primeira subida ela cai com ECONNREFUSED. Por quê?",
+      alternativas: [
+        { texto: "O depends_on só garante que o banco inicie antes, não que esteja pronto.", correta: true, explicacao: "O Compose espera o container do banco estar rodando. O Postgres ainda leva alguns segundos inicializando o volume antes de aceitar conexões." },
+        { texto: "O depends_on não funciona com imagens que usam build.", explicacao: "Ele funciona com qualquer serviço. O problema é que ele não espera o banco ficar pronto para conexões." },
+        { texto: "Os dois serviços estão em redes diferentes, e a API não acha o banco.", explicacao: "Os dois estão na rede backend. Se a API não achasse o banco, o erro seria ENOTFOUND, não ECONNREFUSED." },
+      ],
+    },
+    {
+      enunciado: "Por que o docker compose down, sem flags, não apaga os dados do Postgres?",
+      alternativas: [
+        { texto: "Porque o down só para os containers, sem removê-los.", explicacao: "O down remove os containers e as redes. Quem só para é o stop." },
+        { texto: "Porque o Postgres grava os dados num arquivo da pasta do projeto.", explicacao: "Os dados estão no named volume pgdata, na área do Docker, não na pasta do projeto." },
+        { texto: "Porque os dados estão num named volume, que o down mantém.", correta: true, explicacao: "Volumes declarados só são removidos com down -v. O próximo up cria containers novos que montam o mesmo volume." },
+      ],
+    },
+  ]}
+/>

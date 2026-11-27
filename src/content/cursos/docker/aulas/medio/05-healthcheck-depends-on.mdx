@@ -1,0 +1,312 @@
+---
+titulo: "Healthcheck e depends_on: subir na ordem certa"
+resumo: "Por que depends_on sozinho não espera o banco, como um healthcheck com pg_isready diz quando o Postgres está pronto e como fazer a API esperar com condition: service_healthy."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “rodando” não é “pronto”
+
+Nas duas últimas aulas, a primeira subida da stack com volume vazio terminou quase sempre do mesmo jeito:
+
+```text
+api-1  | Falha ao iniciar: Error: connect ECONNREFUSED 172.18.0.2:5432
+api-1 exited with code 1
+```
+
+O `depends_on: [db]` fez exatamente o que promete: iniciou o container do banco antes do da API. Mas um container **rodando** não é um serviço **pronto**. O processo do Postgres existe desde o primeiro instante; aceitar conexões, ele só aceita alguns segundos depois, quando termina de inicializar. A API, que cria a tabela logo ao iniciar, chega antes.
+
+A solução provisória, rodar o `up` de novo, funciona no seu notebook, mas é uma corrida que você perde no pior momento: no CI, numa máquina lenta, no onboarding de alguém novo que vai achar que o projeto está quebrado.
+
+## O conceito: healthcheck e condições de dependência
+
+Um **healthcheck** é um comando que o Docker executa **dentro** do container, periodicamente, para perguntar ao serviço se ele está bem. Código de saída `0` significa saudável; qualquer outro, falha. Com base nisso, o container ganha um estado de saúde, além do `running`:
+
+| Estado | Significado |
+|---|---|
+| `starting` | O container subiu e o healthcheck ainda não passou (ou está no período de tolerância inicial) |
+| `healthy` | O último teste passou |
+| `unhealthy` | O teste falhou várias vezes seguidas (o número definido em `retries`) |
+
+O `depends_on` do Compose aceita uma **condição** para cada dependência:
+
+| Condição | O Compose espera a dependência… |
+|---|---|
+| `service_started` | iniciar. É o que o `depends_on` simples faz |
+| `service_healthy` | ficar `healthy`. Exige um healthcheck na dependência |
+| `service_completed_successfully` | terminar com código `0`. Serve para tarefas únicas, como um serviço que roda as migrations e sai |
+
+Com `condition: service_healthy`, o Compose só cria a API depois que o healthcheck do banco passar. Se o banco ficar `unhealthy`, o `up` falha com uma mensagem clara, em vez de subir uma API que vai cair.
+
+## A analogia: o restaurante antes de abrir
+
+As luzes do restaurante estão acesas e a porta está destrancada: o restaurante está “rodando”. Mas a cozinha ainda está aquecendo o forno, e quem entrar agora não vai ser atendido. O garçom só vira a placa para “aberto” quando a cozinha avisa que está pronta.
+
+O healthcheck é a pergunta que o garçom faz à cozinha a cada poucos segundos. O `condition: service_healthy` é a regra de só deixar o cliente (a API) entrar com a placa virada.
+
+## O diagrama: a linha do tempo da subida
+
+```text
+                 depends_on simples              condition: service_healthy
+
+ 0 s   db        container inicia                container inicia
+       api       container inicia  ◀── cedo      (esperando)
+ 1 s   api       conecta em db:5432 → ECONNREFUSED
+       api       exited (1)
+ 3 s   db        inicializando o volume…         pg_isready → falha (starting)
+ 6 s   db        pronto para conexões            pg_isready → ok    (healthy)
+       api       (já caiu)                       container inicia ──▶ conecta ✔
+```
+
+Os segundos são ilustrativos; o que importa é a ordem.
+
+## Na prática
+
+### 1. O healthcheck do Postgres
+
+A imagem do Postgres traz o `pg_isready`, um utilitário feito exatamente para isso: ele tenta conectar e sai com `0` se o servidor estiver aceitando conexões. No `compose.yaml` da [aula anterior](/dev-hub/cursos/docker/medio/variaveis-de-ambiente/), adicione ao serviço `db`:
+
+```yaml
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s        # roda o teste a cada 5 segundos
+      timeout: 5s         # um teste que demora mais que isso conta como falha
+      retries: 5          # 5 falhas seguidas → unhealthy
+      start_period: 10s   # tolerância inicial: falhas aqui não contam para os retries
+```
+
+Cada parte do `test` tem um motivo:
+
+- `CMD-SHELL` executa o comando por um shell dentro do container, o que permite usar variáveis de ambiente. Na forma `CMD`, o comando roda direto, sem shell.
+- `$${POSTGRES_USER}` tem dois `$` porque, como você viu na aula anterior, o Compose interpolaria um `${...}` com `$` simples. Com `$$`, o texto chega ao container como `${POSTGRES_USER}` e é o **shell do container** que o expande, com as variáveis que o próprio serviço recebeu. Assim o usuário e o banco do teste são sempre os mesmos do serviço.
+- `-U` e `-d` apontam para o usuário e o banco da aplicação. Sem eles, o `pg_isready` usa o usuário `root` (o do processo do healthcheck) e registra uma tentativa de login inválida no log do Postgres a cada teste.
+- `-h 127.0.0.1` força a conexão por TCP. Na primeira inicialização, a imagem sobe um servidor **temporário**, que só aceita conexões pelo socket local, para criar o usuário e o banco; depois o desliga e sobe o definitivo. Sem o `-h`, o `pg_isready` usaria o socket e poderia declarar o banco pronto durante essa fase temporária, pouco antes de ele reiniciar.
+
+### 2. A API espera o banco
+
+No serviço `api`, troque o `depends_on` simples pela forma com condição:
+
+```yaml
+    depends_on:
+      db:
+        condition: service_healthy
+```
+
+<Evolucao
+  de="docker/medio/docker-compose"
+  antes="depends_on: [db], que só espera o container do banco iniciar"
+  agora="depends_on: db: condition: service_healthy + healthcheck com pg_isready no db"
+>
+A ordem de inicialização deixa de ser uma corrida. A API só é criada quando o Postgres aceita conexões de fato, então a primeira subida funciona sempre, no seu notebook, no CI ou na máquina de quem acabou de clonar o projeto, sem `up` repetido.
+</Evolucao>
+
+### 3. Um healthcheck para a API também
+
+A API também pode estar rodando sem estar bem, por exemplo sem conseguir falar com o banco. Adicione ao `server.js`, junto das outras rotas, um endpoint de saúde:
+
+```js
+app.get("/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({ status: "ok" });
+  } catch {
+    res.status(503).json({ status: "indisponivel" });
+  }
+});
+```
+
+E um healthcheck no serviço `api` que chama esse endpoint. A imagem `node:24-alpine` não tem `curl`, mas tem o próprio Node, com `fetch` embutido:
+
+```yaml
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+```
+
+Aqui a forma `CMD` basta, porque o comando não usa variáveis. O `127.0.0.1` funciona porque o teste roda **dentro** do container da API. Usar o runtime da própria imagem evita instalar `curl` só para o healthcheck; numa imagem Alpine, o `wget` do BusyBox também serviria. Em Python, o equivalente seria um `python -c` com `urllib.request`.
+
+### 4. O `compose.yaml` completo
+
+```yaml
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    networks:
+      - backend
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend
+    # sem "ports": o banco só é alcançável pela rede backend
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+```
+
+### 5. Veja a espera acontecer
+
+Para reproduzir o cenário que antes falhava, comece com o volume vazio:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+Desta vez o Compose mostra o banco passando por `Waiting` e `Healthy` antes de a API ser criada, algo como:
+
+```text
+ ✔ Network minha-api_backend  Created
+ ✔ Volume minha-api_pgdata    Created
+ ✔ Container minha-api-db-1   Healthy
+ ✔ Container minha-api-api-1  Started
+```
+
+Acompanhe o estado de saúde de cada serviço:
+
+```bash
+docker compose ps
+```
+
+```text
+NAME              SERVICE   STATUS                    PORTS
+minha-api-api-1   api       Up 12 seconds (healthy)   127.0.0.1:3000->3000/tcp
+minha-api-db-1    db        Up 20 seconds (healthy)   5432/tcp
+```
+
+A saída real tem mais colunas. Na coluna `PORTS`, o `5432/tcp` do banco sem seta indica uma porta **não publicada**: ela existe na rede `backend`, e só lá. Por alguns segundos, a API aparece como `(health: starting)`, até o primeiro teste passar.
+
+```bash
+curl http://localhost:3000/health     # {"status":"ok"}
+curl http://localhost:3000/visitas    # {"visitas":1}
+```
+
+Para ver o histórico dos testes, com a saída de cada um, inspecione o container:
+
+```bash
+docker inspect --format '{{json .State.Health}}' minha-api-db-1
+```
+
+<Callout tipo="dica">
+O `docker compose up -d --wait` só devolve o terminal quando todos os serviços estiverem rodando e, os que têm healthcheck, `healthy`; se algum falhar, termina com erro. É o jeito certo de subir a stack num CI antes de rodar testes de integração.
+</Callout>
+
+### O que o healthcheck não faz
+
+- **Não reinicia** um container `unhealthy`. No Docker e no Compose, o estado de saúde informa e controla o `depends_on`, mas o container continua rodando. Quem reinicia containers é a política `restart:` (por exemplo, `restart: unless-stopped`), que age quando o processo **termina**, não quando o healthcheck falha. Orquestradores como o Kubernetes e o Swarm é que substituem containers não saudáveis.
+- **Não vigia o banco depois da subida.** O `depends_on` só vale na hora do `up`. Se o Postgres reiniciar com a API no ar, as consultas falham até ele voltar. A aplicação precisa tolerar isso: o `pool` do `pg` abre conexões novas na consulta seguinte, e o `pool.on("error")` do `server.js` impede que uma conexão ociosa derrubada mate o processo.
+
+<Callout tipo="atencao">
+Um healthcheck caro pode virar o problema. Ele roda a cada `interval`, para sempre: um teste que faz uma consulta pesada, ou que chama serviços externos, gera carga constante e pode marcar o seu serviço como `unhealthy` por culpa de outro. Teste só o essencial, como um `SELECT 1`.
+</Callout>
+
+O healthcheck também pode morar no Dockerfile, com a instrução `HEALTHCHECK`, e vale para qualquer container criado da imagem, com ou sem Compose:
+
+```dockerfile
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+```
+
+Se o Dockerfile e o `compose.yaml` definirem um healthcheck, o do Compose vence. Para imagens de terceiros, como a do Postgres, que não trazem um, o lugar é o `compose.yaml`.
+
+Para encerrar, `docker compose down` mantém o volume; o projeto final do curso parte exatamente desta estrutura.
+
+## Resumo
+
+- Container **rodando** não é serviço **pronto**. O `depends_on` simples só espera o container iniciar.
+- O **healthcheck** é um comando periódico dentro do container; código `0` é saudável. Os estados são `starting`, `healthy` e `unhealthy`.
+- Para o Postgres, use `pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}` em `CMD-SHELL`: o `$$` deixa o shell do container expandir as variáveis, e o `-h` evita o falso positivo do servidor temporário.
+- `depends_on` com `condition: service_healthy` faz a API esperar o banco aceitar conexões; `service_completed_successfully` espera uma tarefa única terminar.
+- O healthcheck não reinicia containers e não substitui uma aplicação que tolera o banco cair; `docker compose up --wait` é o aliado no CI.
+
+## Retrospectiva do nível médio
+
+**O que você domina agora:**
+
+- Guardar os dados do banco em **named volumes**, que sobrevivem ao container, e usar **bind mounts** com `node --watch` para desenvolver sem rebuild.
+- Colocar containers numa **rede customizada**, onde eles se encontram pelo nome, e publicar só a porta da API, sem expor o banco.
+- Descrever a stack inteira em um **`compose.yaml`** versionado e operá-la com `up`, `logs`, `exec`, `ps` e `down`, sabendo o que cada um mantém ou apaga.
+- Tirar credenciais do repositório com **`.env`** fora do Git, interpolação com `${VAR:?...}` e um `.env.example` para o time.
+- Garantir a ordem de subida com **healthcheck** e `depends_on` com `condition: service_healthy`.
+
+Com isso, você já cobre boa parte do projeto final: Compose com API e banco, named volume, rede customizada, `.env`, healthcheck, `depends_on` com condição e o banco sem porta publicada.
+
+**O que o nível avançado vai melhorar:**
+
+- Hoje, a stack usa tags genéricas como `postgres:17` e `node:24-alpine`, que mudam com o tempo. Com **tags fixas e imagens enxutas**, o build de hoje e o de daqui a seis meses saem iguais, e menores.
+- Hoje, a API roda como `root` dentro do container, e as credenciais são variáveis de ambiente visíveis no `docker inspect`. Com **usuário não root** e **secrets**, um invasor na aplicação tem bem menos poder.
+- Hoje, a imagem final carrega tudo o que o build usou. Com **multi-stage build**, ela leva só o necessário para rodar.
+- Hoje, desenvolvimento e produção se separam com um `compose.dev.yaml`. Com **`ARG` e `ENV`** bem usados, a mesma base de Dockerfile atende os dois, de forma explícita.
+- Hoje, imagens, volumes órfãos e cache de build se acumulam no disco, e nenhum container tem limite de memória ou CPU. Com **recursos e limpeza**, você controla os dois.
+
+<Quiz
+  id="docker/medio/healthcheck-depends-on"
+  perguntas={[
+    {
+      enunciado: "Por que depends_on com condition: service_healthy é melhor que o depends_on simples para esperar um banco?",
+      alternativas: [
+        { texto: "Porque o simples não garante nem que o banco inicie antes da API.", explicacao: "O simples garante a ordem de início. O que ele não garante é que o banco já aceite conexões." },
+        { texto: "Porque espera o healthcheck do banco passar, e não só o container iniciar.", correta: true, explicacao: "O container do Postgres inicia em instantes, mas leva alguns segundos para aceitar conexões. O service_healthy espera esse momento." },
+        { texto: "Porque reinicia a API automaticamente sempre que o banco fica unhealthy.", explicacao: "O depends_on só age no up. Nenhum dos dois reinicia containers depois da subida." },
+      ],
+    },
+    {
+      enunciado: "No healthcheck pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}, por que o $ é duplicado?",
+      alternativas: [
+        { texto: "Porque o YAML exige $$ para escapar o cifrão dentro de listas.", explicacao: "O YAML não dá significado especial ao $. Quem interpreta ${...} é o Compose, na interpolação." },
+        { texto: "Porque o pg_isready só lê variáveis de ambiente escritas com $$.", explicacao: "O pg_isready nem vê a variável: ele recebe o valor já expandido pelo shell do container." },
+        { texto: "Para o Compose não interpolar; o shell do container expande a variável.", correta: true, explicacao: "Com $$, o texto chega ao container como ${POSTGRES_USER}, e o CMD-SHELL o expande com as variáveis do próprio serviço." },
+      ],
+    },
+    {
+      enunciado: "O container db ficou unhealthy depois de uma hora rodando. O que o Docker Compose faz sozinho?",
+      alternativas: [
+        { texto: "Nada além de marcar o estado: o container continua rodando.", correta: true, explicacao: "O estado de saúde informa e controla o depends_on. A política restart: só age quando o processo termina, não quando o healthcheck falha." },
+        { texto: "Reinicia o container do banco até ele voltar a ficar healthy.", explicacao: "Isso é comportamento de orquestradores como o Kubernetes e o Swarm. O Docker e o Compose só marcam o estado." },
+        { texto: "Para a API, que depende do banco com condition: service_healthy.", explicacao: "O depends_on só vale na hora do up. Depois, a API continua rodando e precisa tolerar o banco indisponível." },
+      ],
+    },
+    {
+      enunciado: "Sem o -h 127.0.0.1, qual é o risco do pg_isready na primeira subida de um volume vazio?",
+      alternativas: [
+        { texto: "Ele nunca passa, porque o Postgres não aceita conexões pelo socket local.", explicacao: "O Postgres aceita conexões pelo socket local. O problema é justamente que ele as aceita cedo demais, no servidor temporário." },
+        { texto: "Dar o banco como pronto durante o servidor temporário da inicialização.", correta: true, explicacao: "O servidor temporário só ouve no socket. Com -h 127.0.0.1 o teste usa TCP e só passa quando o servidor definitivo sobe." },
+        { texto: "Ele passa a testar o banco de outro container da mesma rede.", explicacao: "O healthcheck roda dentro do container do banco, e 127.0.0.1 é o próprio container. A diferença é usar TCP em vez do socket." },
+      ],
+    },
+  ]}
+/>

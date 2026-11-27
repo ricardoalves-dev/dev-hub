@@ -1,0 +1,275 @@
+---
+titulo: "Variáveis de ambiente e o arquivo .env"
+resumo: "Tire as credenciais do compose.yaml: interpolação com ${VAR}, o arquivo .env fora do Git, o .env.example para o time e as armadilhas de precedência e de senha do Postgres."
+duracao: "25 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: a senha está no Git
+
+O `compose.yaml` da [aula anterior](/dev-hub/cursos/docker/medio/docker-compose/) funciona, mas tem a senha do banco escrita nele, duas vezes:
+
+```yaml
+    environment:
+      DATABASE_URL: postgres://app:senha-de-dev@db:5432/app
+  # ...
+    environment:
+      POSTGRES_PASSWORD: senha-de-dev
+```
+
+Esse arquivo vai para o repositório. Qualquer pessoa com acesso ao código vê a senha, e ela fica no histórico do Git para sempre, mesmo que você a apague num commit seguinte. Além disso, cada ambiente precisa de valores diferentes: o seu notebook, o do colega, o servidor de homologação. Editar o `compose.yaml` versionado para cada um não é opção.
+
+O mesmo vale para a linha de comando: um `-e POSTGRES_PASSWORD=...` fica gravado no histórico do terminal.
+
+## O conceito: o arquivo descreve, o ambiente preenche
+
+A ideia é separar **a estrutura** da stack, que é igual para todos e vai para o Git, dos **valores**, que mudam por máquina e podem ser sensíveis. O `compose.yaml` passa a ter lacunas, e quem as preenche é um arquivo `.env` que fica só na sua máquina.
+
+O Compose faz isso com **interpolação**: antes de qualquer coisa, ele substitui cada `${VARIAVEL}` do `compose.yaml` pelo valor dela. Os valores vêm de dois lugares:
+
+1. das variáveis de ambiente do seu terminal, que têm prioridade;
+2. do arquivo `.env` na pasta do projeto, que o Compose lê **automaticamente**.
+
+| Sintaxe | Resultado |
+|---|---|
+| `${VAR}` | O valor de `VAR`; se ela não existir, string vazia e um aviso |
+| `${VAR:-padrao}` | O valor de `VAR`, ou `padrao` se ela estiver vazia ou não existir |
+| `${VAR:?mensagem}` | O valor de `VAR`, ou o Compose **para com erro** e mostra a mensagem |
+| `$$` | Um `$` literal, que o Compose não interpreta |
+
+<Callout tipo="atencao">
+Há dois `.env` diferentes nessa história, e é fácil confundi-los. O `.env` que o Compose lê sozinho serve para **interpolar o `compose.yaml`**: as variáveis dele não entram nos containers, a não ser que o arquivo as use em `environment`. Já a chave `env_file:` de um serviço injeta **todas** as variáveis de um arquivo **dentro do container**. As duas formas são válidas; esta aula usa a interpolação, que deixa explícito no `compose.yaml` qual variável vai para qual serviço.
+</Callout>
+
+## A analogia: o formulário e a ficha preenchida
+
+O `compose.yaml` com `${...}` é um formulário impresso com campos em branco: “usuário: ____, senha: ____”. O formulário pode ser distribuído para todo mundo, porque não tem nada de pessoal nele. O `.env` é a ficha que cada um preenche e guarda consigo. E o `.env.example` é o formulário de exemplo, preenchido com “seu nome aqui”, que mostra o que cada campo espera.
+
+## O diagrama: de onde vem cada valor
+
+```text
+ terminal (export VAR=...)  ─┐  prioridade maior
+                             ├─▶ interpolação ─▶ compose.yaml resolvido ─▶ containers
+ .env (na pasta do projeto) ─┘
+                                  ${POSTGRES_PASSWORD}  ─▶  POSTGRES_PASSWORD: ••••
+                                                                    │
+                                                    environment do serviço db
+ Git:  compose.yaml  ✔     .env.example  ✔     .env  ✘ (no .gitignore)
+```
+
+## Na prática
+
+### 1. O `compose.yaml` com lacunas
+
+Na pasta `minha-api`, atualize o `compose.yaml`:
+
+```yaml
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      - db
+    networks:
+      - backend
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+
+volumes:
+  pgdata:
+
+networks:
+  backend:
+```
+
+Repare em três detalhes:
+
+- as credenciais usam `:?`, então esquecer o `.env` gera um erro claro em vez de subir um banco com senha vazia;
+- a `DATABASE_URL` é **montada** a partir das mesmas variáveis do banco, e a senha passa a existir num lugar só;
+- a porta da API tem um padrão (`3000`) que cada dev pode trocar no próprio `.env`, se a 3000 estiver ocupada na máquina dele.
+
+### 2. O `.env`, que fica só na sua máquina
+
+Na mesma pasta, crie o `.env`:
+
+```bash
+# Valores locais de desenvolvimento. Este arquivo NÃO vai para o Git.
+POSTGRES_USER=app
+POSTGRES_PASSWORD=troque-por-uma-senha-local
+POSTGRES_DB=app
+```
+
+O formato é uma variável por linha, `CHAVE=valor`, sem espaços em volta do `=`. Linhas começadas com `#` são comentários. Aspas são opcionais e só necessárias se o valor tiver espaços ou `#`.
+
+<Callout tipo="atencao">
+Como a senha vai dentro de uma URL na `DATABASE_URL`, caracteres como `@`, `:`, `/`, `#` e `%` quebram a string de conexão. Para senhas geradas, prefira letras, números, `-` e `_`, ou codifique os especiais (o `@` vira `%40`, por exemplo).
+</Callout>
+
+### 3. O `.gitignore` e o `.env.example`
+
+Adicione o `.env` ao `.gitignore` do projeto:
+
+```text
+# .gitignore
+node_modules
+.env
+```
+
+E confira que o Git vai mesmo ignorá-lo:
+
+```bash
+git check-ignore -v .env     # mostra a linha do .gitignore que ignora o arquivo
+```
+
+Para o time saber o que configurar, crie o `.env.example`, com os mesmos nomes e valores de mentira. **Este** vai para o Git:
+
+```bash
+# Copie para .env e preencha: cp .env.example .env
+POSTGRES_USER=app
+POSTGRES_PASSWORD=defina-uma-senha
+POSTGRES_DB=app
+# API_PORT=3000
+```
+
+O `.dockerignore` do nível básico já tira o `.env` do contexto de build, e o `!.env.example` mantém o exemplo, que não tem segredos. Ou seja, o `.env` não vai nem para o Git nem para dentro da imagem.
+
+<Callout tipo="nunca">
+Nunca faça commit de um `.env` com credenciais reais, nem “só por um minuto”. Se isso acontecer, apagar o arquivo num commit seguinte não basta, porque ele continua no histórico: considere a senha vazada e **troque-a**. Depois, `git rm --cached .env` tira o arquivo do índice sem apagá-lo da sua máquina, e o `.gitignore` impede que ele volte.
+</Callout>
+
+<Evolucao
+  de="docker/medio/docker-compose"
+  antes="POSTGRES_PASSWORD: senha-de-dev escrito no compose.yaml versionado"
+  agora="POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?...} lido do .env, fora do Git, com .env.example versionado"
+>
+As credenciais saem do repositório e do histórico do Git, e cada máquina usa os próprios valores sem editar um arquivo versionado. A senha passa a existir num lugar só, e esquecer o `.env` gera um erro claro em vez de um banco com senha vazia.
+</Evolucao>
+
+### 4. Confira o resultado antes de subir
+
+O `docker compose config` mostra o arquivo com as variáveis já substituídas. É a forma mais rápida de descobrir se uma variável não foi lida:
+
+```bash
+docker compose config
+```
+
+Sem o `.env`, o mesmo comando para com a mensagem que você definiu:
+
+```text
+error while interpolating services.db.environment.POSTGRES_USER: required variable POSTGRES_USER is missing a value: defina POSTGRES_USER no .env
+```
+
+<Callout tipo="atencao">
+A saída do `docker compose config` mostra as senhas em texto puro. Não cole essa saída em issues, chats ou logs de CI.
+</Callout>
+
+### 5. A armadilha da senha do Postgres
+
+Se você vem da aula anterior, o volume `minha-api_pgdata` já existe, criado com a senha `senha-de-dev`. Suba a stack com o `.env` novo:
+
+```bash
+docker compose up -d --build
+docker compose logs api
+```
+
+A API cai com `password authentication failed for user "app"`. (Se o log mostrar `ECONNREFUSED`, foi a corrida da aula anterior: rode `docker compose up -d` de novo e olhe os logs outra vez.) O motivo: as variáveis `POSTGRES_USER`, `POSTGRES_PASSWORD` e `POSTGRES_DB` só são usadas pela imagem oficial **na primeira inicialização**, quando o volume está vazio. Num volume que já tem dados, o Postgres ignora essas variáveis e mantém o usuário e a senha que já estavam gravados no banco. A API, por outro lado, monta a `DATABASE_URL` com a senha nova.
+
+Aqui os dados são de teste, então o caminho mais simples é recomeçar com o volume vazio:
+
+```bash
+docker compose down -v
+docker compose up -d
+```
+
+Lembre que, assim como na aula anterior, a primeira subida com volume vazio ainda pode derrubar a API enquanto o banco inicializa; se acontecer, rode `docker compose up -d` de novo. Num banco com dados que importam, a troca de senha é feita **dentro** do Postgres (`ALTER USER app WITH PASSWORD '...';`) e só depois no `.env`.
+
+Confira que as variáveis do `.env` chegaram ao container do banco e que a API conecta:
+
+```bash
+docker compose exec db printenv POSTGRES_USER
+curl http://localhost:3000/visitas
+```
+
+### 6. Mudou o `.env`? Use `up`, não `restart`
+
+As variáveis de um container são definidas quando ele é **criado**. Depois de alterar o `.env`, um `docker compose restart` reinicia o mesmo container com as variáveis antigas. O `docker compose up -d` compara a configuração, percebe a diferença e recria só os serviços afetados.
+
+### 7. Quem ganha quando o mesmo nome aparece em dois lugares
+
+Na interpolação, a variável do terminal vence a do `.env`. Isso é útil para um ajuste pontual sem editar arquivo nenhum:
+
+```bash
+API_PORT=8080 docker compose up -d     # no bash
+```
+
+No PowerShell, defina a variável antes: `$env:API_PORT="8080"; docker compose up -d`. A mesma regra é uma armadilha: uma variável esquecida no terminal (num `export` antigo do `.bashrc`, por exemplo) vence o `.env` em silêncio. Quando um valor não bate, o `docker compose config` mostra o que de fato foi usado.
+
+<Callout tipo="dica">
+Variáveis de ambiente resolvem a configuração, mas não são um cofre: qualquer pessoa com acesso ao Docker da máquina vê os valores com `docker inspect`, e eles aparecem para todos os processos do container. Para produção existem mecanismos próprios, como os secrets do Compose e os gerenciadores de segredos da nuvem, assunto do nível avançado.
+</Callout>
+
+### E na aplicação?
+
+A aplicação não lê o `.env`: ela lê variáveis de ambiente, e quem as coloca no container é o Compose. Por isso o `server.js` só usa `process.env.DATABASE_URL`, sem nenhuma biblioteca como o `dotenv`. Em Python é o mesmo, com `os.environ["DATABASE_URL"]`, e em Go com `os.Getenv`. Configuração por variáveis de ambiente funciona igual dentro e fora do Docker, no seu notebook, no CI e em produção, e é uma das práticas da metodologia *twelve-factor app*.
+
+## Resumo
+
+- O `compose.yaml` versionado descreve a estrutura; os valores sensíveis ou locais vêm de `${VAR}`, preenchidos pelo `.env` ou pelo terminal (que tem prioridade).
+- `${VAR:-padrao}` dá um valor padrão; `${VAR:?mensagem}` faz o Compose parar se a variável faltar, ideal para credenciais.
+- O `.env` fica no `.gitignore` e no `.dockerignore`; o `.env.example`, com valores de mentira, vai para o Git.
+- O `.env` lido automaticamente interpola o `compose.yaml`; o `env_file:` injeta variáveis no container. Não confunda os dois.
+- As variáveis `POSTGRES_*` só valem na primeira inicialização do volume. Mudou o `.env`? `docker compose up -d`, não `restart`.
+- Variáveis de ambiente não são um cofre de segredos; isso é assunto do nível avançado.
+
+<Quiz
+  id="docker/medio/variaveis-de-ambiente"
+  perguntas={[
+    {
+      enunciado: "Você trocou POSTGRES_PASSWORD no .env e rodou docker compose up -d. O banco já tinha dados no volume, e agora a API falha com password authentication failed. Por quê?",
+      alternativas: [
+        { texto: "Porque o Compose só lê o .env no primeiro docker compose up.", explicacao: "O Compose lê o .env a cada comando. Quem ignora a variável é o Postgres, porque o volume já está inicializado." },
+        { texto: "Porque faltou rodar docker compose restart para o banco ler a senha nova.", explicacao: "O restart nem aplicaria a variável nova, e mesmo recriado o container o Postgres não troca a senha de um banco já inicializado." },
+        { texto: "Porque o Postgres só usa POSTGRES_PASSWORD num volume vazio.", correta: true, explicacao: "A API recebeu a senha nova pela DATABASE_URL, mas o banco continua com a gravada na inicialização. Troque com ALTER USER ou recrie o volume." },
+      ],
+    },
+    {
+      enunciado: "Qual destes arquivos deve ir para o repositório Git?",
+      alternativas: [
+        { texto: ".env.example, com os nomes das variáveis e valores de mentira.", correta: true, explicacao: "Ele documenta o que cada dev precisa configurar, sem expor nenhuma credencial." },
+        { texto: ".env, para o time ter as mesmas credenciais de desenvolvimento.", explicacao: "O .env fica fora do Git. Mesmo credenciais de desenvolvimento vazam e acabam reaproveitadas onde não deviam." },
+        { texto: "Os dois, desde que o repositório seja privado.", explicacao: "Repositório privado não protege segredos: forks, clones antigos, integrações e ex-membros do time continuam com acesso ao histórico." },
+      ],
+    },
+    {
+      enunciado: "O compose.yaml tem POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env} e você rodou docker compose up -d sem o arquivo .env. O que acontece?",
+      alternativas: [
+        { texto: "O banco sobe com a senha vazia e a API falha ao conectar.", explicacao: "Isso aconteceria com ${POSTGRES_PASSWORD} simples. O :? impede a subida." },
+        { texto: "O Compose usa a senha padrão postgres da imagem oficial.", explicacao: "A imagem não tem senha padrão, e o Compose nem chega a criar o container: a interpolação falha antes." },
+        { texto: "O Compose para com erro e mostra a mensagem definida.", correta: true, explicacao: "O :? torna a variável obrigatória. Sem valor, a interpolação falha antes de qualquer container ser criado." },
+      ],
+    },
+    {
+      enunciado: "O .env tem API_PORT=3000, e você roda API_PORT=8080 docker compose up -d no bash. Qual porta é publicada?",
+      alternativas: [
+        { texto: "3000, porque o arquivo .env sempre tem prioridade sobre o terminal.", explicacao: "É o contrário: na interpolação, as variáveis do terminal vencem as do .env." },
+        { texto: "8080, porque a variável do terminal vence a do .env.", correta: true, explicacao: "Útil para ajustes pontuais, e também uma armadilha: um export esquecido vence o .env em silêncio." },
+        { texto: "As duas, porque o Compose publica uma porta para cada valor encontrado.", explicacao: "Cada variável tem um único valor depois da interpolação. O docker compose config mostra qual foi usado." },
+      ],
+    },
+  ]}
+/>
