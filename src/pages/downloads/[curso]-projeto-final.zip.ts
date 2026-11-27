@@ -1,8 +1,10 @@
-// Gera no build /dev-hub/downloads/<curso>-projeto-final.zip para cada pasta em projetos/.
+// Gera no build /dev-hub/downloads/<curso>-projeto-final.zip para cada pasta em projetos/
+// que tenha README.md (mesmo critério da página do projeto: temProjeto).
 // O zip contém a pasta <curso>-projeto-final/ com README.md, CLAUDE.md e .claude/.
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import type { APIRoute, GetStaticPaths } from "astro";
+import { temProjeto } from "../../lib/paginas";
 import { montarZipProjeto } from "../../lib/zip-projeto";
 
 const PASTA_PROJETOS = path.join(process.cwd(), "projetos");
@@ -12,7 +14,8 @@ export const getStaticPaths = (() => {
   try {
     pastas = readdirSync(PASTA_PROJETOS, { withFileTypes: true })
       .filter((e) => e.isDirectory())
-      .map((e) => e.name);
+      .map((e) => e.name)
+      .filter((curso) => temProjeto(curso));
   } catch {
     // Sem a pasta projetos/: nenhum zip a gerar.
   }
