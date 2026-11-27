@@ -7,6 +7,9 @@
 //   data-botao-concluir="<id>"            alterna "Concluir aula" / "✓ Concluída (desfazer)"
 //   data-retomada='[{id,titulo,url,curso}]'  card "Continuar de onde parei"
 //   data-status-curso='["ids…"]'          "Não iniciado" / "Em andamento" / "Concluído"
+//   data-nota-media="<curso>"             média das melhores notas dos quizzes do curso (ou "—")
+//   data-exportar / data-importar (input file) / data-zerar   página /progresso
+//   data-mensagem-progresso               região aria-live com o resultado dessas ações
 //
 // Sem storage (aba anônima, cookies bloqueados) tudo continua funcionando na sessão,
 // só não persiste. Nada aqui pode lançar exceção para a página.
@@ -17,9 +20,12 @@ import {
   concluirAula,
   desmarcarAula,
   estatisticas,
+  exportar,
   pontoDeRetomada,
+  progressoVazio,
   registrarVisita,
   salvar,
+  validarImportacao,
   type Progresso,
   type StorageLike,
 } from "../lib/progresso";
@@ -154,6 +160,18 @@ function atualizarRetomada(): void {
   });
 }
 
+function atualizarNotas(): void {
+  document.querySelectorAll<HTMLElement>("[data-nota-media]").forEach((el) => {
+    const prefixo = `${el.dataset.notaMedia ?? ""}/`;
+    const notas = Object.entries(estado.quizzes)
+      .filter(([id]) => id.startsWith(prefixo))
+      .map(([, nota]) => nota);
+    el.textContent = notas.length
+      ? `${Math.round((notas.reduce((a, b) => a + b, 0) / notas.length) * 100)}%`
+      : "—";
+  });
+}
+
 /** Repinta todos os elementos data-* da página a partir do estado atual. */
 export function atualizarInterface(): void {
   try {
@@ -162,6 +180,7 @@ export function atualizarInterface(): void {
     atualizarStatusDosCursos();
     atualizarBotoes();
     atualizarRetomada();
+    atualizarNotas();
   } catch (e) {
     console.warn("Dev Hub: não foi possível atualizar o progresso na tela.", e);
   }
@@ -188,7 +207,91 @@ function ligarBotoes(): void {
   });
 }
 
+function mostrarMensagem(texto: string, erro = false): void {
+  const el = document.querySelector<HTMLElement>("[data-mensagem-progresso]");
+  if (!el) return;
+  el.textContent = texto;
+  el.dataset.tipo = erro ? "erro" : "ok";
+}
+
+/** Aplica um progresso novo (importado ou vazio) e repinta a página. */
+function substituir(novo: Progresso, mensagem: string): void {
+  estado = novo;
+  const salvo = salvar(estado, obterStorage());
+  const aviso = document.querySelector<HTMLElement>("[data-aviso-storage]");
+  if (aviso) aviso.hidden = salvo;
+  atualizarInterface();
+  mostrarMensagem(
+    salvo ? mensagem : `${mensagem} Atenção: o navegador não permitiu salvar, então isso vale só até fechar esta página.`,
+  );
+}
+
+function dataLocal(): string {
+  const d = new Date();
+  const dois = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}`;
+}
+
+function exportarProgresso(): void {
+  try {
+    sincronizar();
+    const blob = new Blob([exportar(estado)], { type: "application/json" });
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = `dev-hub-progresso-${dataLocal()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    mostrarMensagem("Arquivo de progresso gerado. Guarde-o para restaurar depois.");
+  } catch {
+    mostrarMensagem("Não foi possível gerar o arquivo de progresso neste navegador.", true);
+  }
+}
+
+async function importarArquivo(input: HTMLInputElement): Promise<void> {
+  const arquivo = input.files?.[0];
+  if (!arquivo) return;
+  try {
+    let texto: string;
+    try {
+      texto = await arquivo.text();
+    } catch {
+      mostrarMensagem("Não foi possível ler o arquivo escolhido.", true);
+      return;
+    }
+    const r = validarImportacao(texto);
+    if (!r.ok) {
+      mostrarMensagem(r.erro, true);
+      return;
+    }
+    if (!confirm("Isso vai substituir seu progresso atual. Continuar?")) {
+      mostrarMensagem("Importação cancelada. Seu progresso não foi alterado.");
+      return;
+    }
+    substituir(r.progresso, "Progresso importado com sucesso.");
+  } catch (e) {
+    console.warn("Dev Hub: falha ao importar o progresso.", e);
+    mostrarMensagem("Não foi possível importar o arquivo.", true);
+  } finally {
+    input.value = ""; // permite escolher o mesmo arquivo de novo
+  }
+}
+
+function ligarPaginaProgresso(): void {
+  document.querySelector("[data-exportar]")?.addEventListener("click", exportarProgresso);
+  document.querySelector<HTMLInputElement>("[data-importar]")?.addEventListener("change", (ev) => {
+    if (ev.target instanceof HTMLInputElement) void importarArquivo(ev.target);
+  });
+  document.querySelector("[data-zerar]")?.addEventListener("click", () => {
+    if (!confirm("Isso apaga todo o seu progresso neste navegador. Continuar?")) return;
+    substituir(progressoVazio(), "Progresso zerado.");
+  });
+}
+
 function iniciar(): void {
+  ligarPaginaProgresso();
   registrarVisitaAtual();
   ligarBotoes();
   atualizarInterface();

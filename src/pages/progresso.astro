@@ -1,0 +1,110 @@
+---
+import Base from "../layouts/Base.astro";
+import BarraProgresso from "../components/BarraProgresso.astro";
+import { catalogoOrdenado } from "../lib/paginas";
+
+const { cursos } = await catalogoOrdenado();
+---
+
+<Base titulo="Meu progresso" descricao="Veja seu avanço em cada curso e exporte, importe ou zere o progresso salvo neste navegador.">
+  <section class="topo">
+    <p class="eyebrow">Meu progresso</p>
+    <h1>Seu avanço nos cursos</h1>
+    <p class="aviso-local">
+      O progresso fica salvo <strong>só neste navegador</strong>. Se você limpar os dados do site ou trocar de
+      dispositivo, ele não vai junto: exporte um arquivo para guardar uma cópia.
+    </p>
+    <p class="aviso-bloqueado" data-aviso-storage hidden role="status">
+      O armazenamento do navegador está bloqueado, então o progresso vale só até fechar esta aba.
+    </p>
+  </section>
+
+  <section class="secao" aria-labelledby="resumo-titulo">
+    <h2 id="resumo-titulo">Resumo por curso</h2>
+    <ul class="cursos">
+      {cursos.map((c) => (
+        <li class="curso cor-curso" style={`--cor-curso: ${c.cor}`}>
+          <div class="curso-topo">
+            <span class="icone" aria-hidden="true">{c.icone}</span>
+            <h3><a href={c.url}>{c.titulo}</a></h3>
+            <span class="status-curso" data-status-curso={JSON.stringify(c.aulas.map((a) => a.id))}>Não iniciado</span>
+          </div>
+          <BarraProgresso ids={c.aulas.map((a) => a.id)} rotulo={`Progresso em ${c.titulo}`} />
+          <p class="nota">
+            Melhor nota média dos quizzes: <strong data-nota-media={c.id}>—</strong>
+          </p>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <section class="secao" aria-labelledby="dados-titulo">
+    <h2 id="dados-titulo">Seus dados</h2>
+    <div class="acoes">
+      <div class="acao">
+        <h3>Exportar</h3>
+        <p>Baixa um arquivo <code>.json</code> com todo o seu progresso.</p>
+        <button type="button" class="botao" data-exportar>Exportar progresso</button>
+      </div>
+      <div class="acao">
+        <h3>Importar</h3>
+        <p>Restaura um arquivo exportado antes. Substitui o progresso atual.</p>
+        <label class="botao secundario">
+          Importar arquivo
+          <input type="file" accept=".json,application/json" data-importar class="sr-only" />
+        </label>
+      </div>
+      <div class="acao">
+        <h3>Zerar</h3>
+        <p>Apaga o progresso deste navegador. Exporte antes se quiser manter uma cópia.</p>
+        <button type="button" class="botao perigo" data-zerar>Zerar progresso</button>
+      </div>
+    </div>
+    <p class="mensagem" data-mensagem-progresso role="status" aria-live="polite"></p>
+  </section>
+</Base>
+
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
+<style>
+  .topo { padding-block: clamp(1rem, 4vw, 2.5rem) 1.5rem; max-width: 48rem; }
+  h1 { font-size: clamp(2rem, 6vw, 3rem); margin: 0 0 1rem; }
+  .aviso-local {
+    margin: 0; padding: 0.9rem 1.1rem; border-radius: 12px; line-height: 1.6;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
+  }
+  .aviso-local strong { color: var(--text); }
+  .aviso-bloqueado { margin: 0.75rem 0 0; color: var(--warn); font-size: 0.9rem; line-height: 1.5; }
+  .secao { margin-bottom: 3rem; }
+  .secao h2 { margin: 0 0 1.25rem; }
+
+  .cursos { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+  .curso { display: grid; gap: 0.9rem; padding: 1.2rem; border-radius: 16px; border: 1px solid var(--cor-curso-borda); background: var(--surface); }
+  .curso-topo { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+  .icone { font-size: 1.4rem; }
+  .curso h3 { margin: 0; font-size: 1.1rem; flex: 1 1 8rem; min-width: 0; }
+  .curso h3 a { color: var(--text); text-decoration: none; }
+  .curso h3 a:hover { color: var(--cor-curso-texto); text-decoration: underline; }
+  .nota { margin: 0; font-size: 0.9rem; color: var(--text-muted); }
+  .nota strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+  .acoes { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+  .acao { display: flex; flex-direction: column; gap: 0.6rem; padding: 1.2rem; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
+  .acao h3 { margin: 0; font-size: 1.05rem; }
+  .acao p { margin: 0; color: var(--text-muted); font-size: 0.92rem; line-height: 1.55; flex: 1; }
+  .botao {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 2.8rem; padding: 0.6rem 1.2rem;
+    border-radius: 12px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-contrast);
+    font: inherit; font-weight: 700; cursor: pointer; text-align: center;
+  }
+  .botao:hover { filter: brightness(1.08); }
+  .botao:focus-visible, .botao:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+  .secundario { background: transparent; color: var(--accent); }
+  .perigo { background: transparent; border-color: var(--danger); color: var(--danger); }
+
+  .mensagem { margin: 1rem 0 0; min-height: 1.5em; font-size: 0.95rem; line-height: 1.5; font-weight: 600; }
+  .mensagem[data-tipo="ok"] { color: var(--ok); }
+  .mensagem[data-tipo="erro"] { color: var(--danger); }
+</style>
