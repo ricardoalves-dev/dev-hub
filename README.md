@@ -6,7 +6,7 @@ O primeiro curso é **Docker** (ambientação + níveis básico, médio e avanç
 
 ## Como rodar
 
-Requer Node 22.
+Requer Node 22 ou mais recente (o CI usa Node 22).
 
 ```bash
 npm ci          # instala as dependências
