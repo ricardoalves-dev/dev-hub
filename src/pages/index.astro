@@ -1,0 +1,24 @@
+---
+import Base from "../layouts/Base.astro";
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+---
+
+<Base titulo="Dev Hub">
+  <section class="hero">
+    <p class="eyebrow">Cursos de programação</p>
+    <h1>Dev Hub</h1>
+    <p class="pitch">
+      Trilhas curtas e diretas para quem já programa: do problema ao exemplo real, com quizzes e progresso salvo no seu navegador.
+    </p>
+    <a class="cta" href={`${base}/trilhas/`}>Ver trilhas</a>
+  </section>
+</Base>
+
+<style>
+  .hero { padding-block: clamp(2rem, 8vw, 6rem); max-width: 48rem; }
+  .eyebrow { color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; font-size: 0.8rem; margin: 0 0 1rem; }
+  h1 { font-size: clamp(2.8rem, 9vw, 5rem); margin-bottom: 1rem; background: linear-gradient(120deg, var(--text), var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .pitch { font-size: clamp(1.1rem, 2.5vw, 1.35rem); color: var(--text-muted); margin: 0 0 2rem; }
+  .cta { display: inline-block; background: var(--accent); color: var(--accent-contrast); padding: 0.8rem 1.5rem; border-radius: 12px; font-weight: 600; text-decoration: none; }
+  .cta:hover { filter: brightness(1.1); }
+</style>

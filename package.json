@@ -1,0 +1,21 @@
+{
+  "name": "dev-hub",
+  "type": "module",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "test": "vitest run",
+    "check": "astro build && node scripts/check-links.mjs"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "4.3.14",
+    "astro": "5.18.2"
+  },
+  "devDependencies": {
+    "jszip": "3.10.2",
+    "vitest": "3.2.7"
+  }
+}

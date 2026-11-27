@@ -1,0 +1,94 @@
+:root {
+  --bg: #faf9f7;
+  --surface: #ffffff;
+  --text: #1c1b22;
+  --text-muted: #5b5968;
+  --border: #e4e1dc;
+  --accent: #5b3fd9;
+  --accent-contrast: #ffffff;
+  --ok: #17794a;
+  --warn: #925a00;
+  --danger: #b42318;
+  --code-bg: #f1eff9;
+  --font-text: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --measure: 72ch;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12111a;
+    --surface: #1b1a26;
+    --text: #ecebf3;
+    --text-muted: #a9a7ba;
+    --border: #2e2c3d;
+    --accent: #a995ff;
+    --accent-contrast: #12111a;
+    --ok: #4cc38a;
+    --warn: #f0b44c;
+    --danger: #ff8a7a;
+    --code-bg: #20202e;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #12111a;
+  --surface: #1b1a26;
+  --text: #ecebf3;
+  --text-muted: #a9a7ba;
+  --border: #2e2c3d;
+  --accent: #a995ff;
+  --accent-contrast: #12111a;
+  --ok: #4cc38a;
+  --warn: #f0b44c;
+  --danger: #ff8a7a;
+  --code-bg: #20202e;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-text);
+  font-size: 1.0625rem;
+  line-height: 1.7;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -0.02em; margin: 2em 0 0.6em; }
+h1 { font-size: clamp(2rem, 5vw, 2.75rem); margin-top: 0; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: 1.25rem; }
+
+a { color: var(--accent); text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+code, pre { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--code-bg); padding: 0.15em 0.4em; border-radius: 6px; }
+pre { background: var(--code-bg); padding: 1rem 1.25rem; border-radius: 12px; overflow-x: auto; border: 1px solid var(--border); line-height: 1.55; }
+pre code { background: none; padding: 0; }
+
+/* Shiki dual theme (CSS variables) */
+.astro-code, .astro-code span { color: var(--shiki-light); }
+.astro-code { background-color: var(--code-bg) !important; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .astro-code,
+  :root:not([data-theme="light"]) .astro-code span { color: var(--shiki-dark); }
+}
+:root[data-theme="dark"] .astro-code,
+:root[data-theme="dark"] .astro-code span { color: var(--shiki-dark); }
+
+.container { width: min(100% - 2rem, 68rem); margin-inline: auto; }
+.prose { max-width: var(--measure); }
+
+img, svg, video { max-width: 100%; height: auto; }
