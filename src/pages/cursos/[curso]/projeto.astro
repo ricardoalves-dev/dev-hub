@@ -171,10 +171,14 @@ git commit -m "chore: iniciar projeto final"</code></pre>
   .conteudo :global(thead th) { background: var(--cor-curso-suave); font-weight: 700; }
   .conteudo :global(tbody tr:last-child td) { border-bottom: 0; }
   .conteudo :global(.contains-task-list) { list-style: none; padding-left: 0.25rem; }
-  .conteudo :global(.task-list-item) { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.35rem 0; }
-  .conteudo :global(.task-list-item input) { flex: none; margin: 0; accent-color: var(--cor-curso); transform: translateY(0.1em); }
+  /* Bloco com o checkbox posicionado: com flex, cada trecho de texto e cada <code> do item
+     viraria um item flex separado, em colunas estreitas. */
+  .conteudo :global(.task-list-item) { position: relative; padding-left: 1.6rem; margin: 0.35rem 0; }
+  .conteudo :global(.task-list-item input) { position: absolute; left: 0; top: 0.3em; margin: 0; accent-color: var(--cor-curso); }
 
-  .lado { display: grid; gap: 1rem; min-width: 0; }
+  /* minmax(0, 1fr): sem isso, os <pre> dos passos impõem a largura mínima e a coluna estoura a 360px. */
+  .lado { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0; }
+  .card code { overflow-wrap: anywhere; }
   .card { border: 1px solid var(--border); border-radius: 18px; background: var(--surface); padding: 1.25rem; }
   .card h2 { margin: 0 0 0.5rem; font-size: 1.2rem; }
   .card p { margin: 0 0 1rem; color: var(--text-muted); font-size: 0.93rem; line-height: 1.55; }
@@ -188,7 +192,7 @@ git commit -m "chore: iniciar projeto final"</code></pre>
   .cta:hover { filter: brightness(1.08); }
   .baixar .nota { margin: 0.9rem 0 0; font-size: 0.85rem; }
 
-  .passos { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.85rem; font-size: 0.93rem; line-height: 1.55; }
+  .passos { margin: 0; padding-left: 1.3rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; font-size: 0.93rem; line-height: 1.55; }
   .passos li::marker { font-weight: 700; color: var(--cor-curso-texto); }
   .passos pre { margin: 0.5rem 0; padding: 0.7rem 0.9rem; font-size: 0.82rem; }
 
