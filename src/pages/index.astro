@@ -3,7 +3,7 @@ import Base from "../layouts/Base.astro";
 import BarraProgresso from "../components/BarraProgresso.astro";
 import CardCurso from "../components/CardCurso.astro";
 import { ROTULO_NIVEL } from "../lib/catalogo";
-import { catalogoOrdenado } from "../lib/paginas";
+import { catalogoOrdenado, temProjeto, urlDoProjeto } from "../lib/paginas";
 
 const catalogo = await catalogoOrdenado();
 const { cursos, trilhas } = catalogo;
@@ -15,6 +15,8 @@ const retomada = cursos.flatMap((c) =>
 );
 const primeiroCurso = cursos.find((c) => c.aulas.length > 0);
 const primeiraAula = primeiroCurso?.aulas[0];
+// O card "Tudo em dia" aponta para o projeto final do primeiro curso que tiver um.
+const cursoComProjeto = cursos.find((c) => temProjeto(c.id));
 ---
 
 <Base titulo="Dev Hub">
@@ -51,8 +53,15 @@ const primeiraAula = primeiroCurso?.aulas[0];
         <div class="ret-texto">
           <p class="ret-rotulo">Tudo em dia</p>
           <p class="ret-titulo">Você concluiu todas as aulas disponíveis.</p>
-          <p class="ret-curso">Que tal revisar um quiz ou partir para o projeto final?</p>
+          <p class="ret-curso">
+            {cursoComProjeto
+              ? `Que tal revisar um quiz ou partir para o projeto final de ${cursoComProjeto.titulo}?`
+              : "Que tal revisar um quiz?"}
+          </p>
         </div>
+        {cursoComProjeto && (
+          <a class="cta" href={urlDoProjeto(cursoComProjeto.id)}>Ir para o projeto final</a>
+        )}
       </div>
     </section>
   )}
