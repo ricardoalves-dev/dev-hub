@@ -1,7 +1,7 @@
 ---
 import Base from "../layouts/Base.astro";
 import BarraProgresso from "../components/BarraProgresso.astro";
-import { catalogoOrdenado } from "../lib/paginas";
+import { catalogoOrdenado, idsDoCurso } from "../lib/paginas";
 
 const { cursos } = await catalogoOrdenado();
 ---
@@ -15,7 +15,7 @@ const { cursos } = await catalogoOrdenado();
       dispositivo, ele não vai junto: exporte um arquivo para guardar uma cópia.
     </p>
     <p class="aviso-bloqueado" data-aviso-storage hidden role="status">
-      O armazenamento do navegador está bloqueado, então o progresso vale só até fechar esta aba.
+      O armazenamento do navegador está bloqueado, então o progresso vale só nesta página: ao navegar ou recarregar, ele se perde.
     </p>
   </section>
 
@@ -27,11 +27,11 @@ const { cursos } = await catalogoOrdenado();
           <div class="curso-topo">
             <span class="icone" aria-hidden="true">{c.icone}</span>
             <h3><a href={c.url}>{c.titulo}</a></h3>
-            <span class="status-curso" data-status-curso={JSON.stringify(c.aulas.map((a) => a.id))}>Não iniciado</span>
+            <span class="status-curso" data-status-curso={JSON.stringify(idsDoCurso(c))}>Não iniciado</span>
           </div>
-          <BarraProgresso ids={c.aulas.map((a) => a.id)} rotulo={`Progresso em ${c.titulo}`} />
+          <BarraProgresso ids={idsDoCurso(c)} rotulo={`Progresso em ${c.titulo}`} />
           <p class="nota">
-            Melhor nota média dos quizzes: <strong data-nota-media={c.id}>—</strong>
+            Melhor nota média dos quizzes: <strong data-nota-media={JSON.stringify(idsDoCurso(c))}>—</strong>
           </p>
         </li>
       ))}

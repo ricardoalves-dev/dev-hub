@@ -7,7 +7,7 @@
 //   data-botao-concluir="<id>"            alterna "Concluir aula" / "✓ Concluída (desfazer)"
 //   data-retomada='[{id,titulo,url,curso}]'  card "Continuar de onde parei"
 //   data-status-curso='["ids…"]'          "Não iniciado" / "Em andamento" / "Concluído"
-//   data-nota-media="<curso>"             média das melhores notas dos quizzes do curso (ou "—")
+//   data-nota-media='["ids…"]'            média das melhores notas dos quizzes dessas aulas (ou "—")
 //   data-exportar / data-importar (input file) / data-zerar   página /progresso
 //   data-mensagem-progresso               região aria-live com o resultado dessas ações
 //
@@ -29,9 +29,6 @@ import {
   type Progresso,
   type StorageLike,
 } from "../lib/progresso";
-
-/** Evento disparado no `document` quando o progresso muda (ex.: pela página /progresso). */
-export const EVENTO_PROGRESSO = "devhub:progresso";
 
 interface ItemRetomada {
   id: string;
@@ -162,10 +159,10 @@ function atualizarRetomada(): void {
 
 function atualizarNotas(): void {
   document.querySelectorAll<HTMLElement>("[data-nota-media]").forEach((el) => {
-    const prefixo = `${el.dataset.notaMedia ?? ""}/`;
-    const notas = Object.entries(estado.quizzes)
-      .filter(([id]) => id.startsWith(prefixo))
-      .map(([, nota]) => nota);
+    // Só os quizzes de aulas que existem: o de uma aula renomeada não entra na média.
+    const notas = lerJson<string[]>(el.dataset.notaMedia, [])
+      .filter((id) => Object.hasOwn(estado.quizzes, id))
+      .map((id) => estado.quizzes[id]);
     el.textContent = notas.length
       ? `${Math.round((notas.reduce((a, b) => a + b, 0) / notas.length) * 100)}%`
       : "—";
@@ -222,7 +219,7 @@ function substituir(novo: Progresso, mensagem: string): void {
   if (aviso) aviso.hidden = salvo;
   atualizarInterface();
   mostrarMensagem(
-    salvo ? mensagem : `${mensagem} Atenção: o navegador não permitiu salvar, então isso vale só até fechar esta página.`,
+    salvo ? mensagem : `${mensagem} Atenção: o navegador não permitiu salvar, então isso vale só nesta página.`,
   );
 }
 
@@ -308,10 +305,6 @@ function iniciar(): void {
       recarregar();
       atualizarInterface();
     }
-  });
-  document.addEventListener(EVENTO_PROGRESSO, () => {
-    recarregar();
-    atualizarInterface();
   });
 }
 
