@@ -95,7 +95,7 @@ Atualize o lockfile, com `npm install` se tiver Node na máquina ou com o mesmo 
 docker run --rm -v "$PWD":/app -w /app node:24-alpine npm install --package-lock-only
 ```
 
-Agora você já sabe ler esse comando: o `-v "$PWD":/app` é um bind mount da pasta atual.
+Agora você já sabe ler esse comando: o `-v "$PWD":/app` é um bind mount da pasta atual. (No Git Bash do Windows, lembre do `MSYS_NO_PATHCONV=1` e do `"$(pwd -W)"`, como no básico.)
 
 Troque o `server.js` por esta versão, que conta as visitas numa tabela do Postgres:
 

@@ -191,7 +191,7 @@ curl http://localhost:3000
 # {"mensagem":"API rodando no Docker!","versao":"1.0"}
 
 docker logs api      # Servidor ouvindo na porta 3000
-docker stop api      # para em menos de um segundo, graças ao handler de SIGTERM
+docker stop api      # para em um ou dois segundos (não em 10), graças ao handler de SIGTERM
 docker rm api
 ```
 

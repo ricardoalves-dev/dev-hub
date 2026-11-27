@@ -77,7 +77,7 @@ O segredo do cofre da loja não vai nem na ordem de produção nem na etiqueta.
 A versão do Node aparece em todos os estágios. Com um `ARG` antes do primeiro `FROM`, ela fica num lugar só:
 
 ```dockerfile
-ARG NODE_VERSION=24.11.1
+ARG NODE_VERSION=24.22.3
 ARG ALPINE_VERSION=3.22
 
 FROM node:${NODE_VERSION}-alpine${ALPINE_VERSION} AS base
@@ -117,7 +117,7 @@ Em vez de forçar a imagem de produção a servir para desenvolvimento, o Docker
 ```dockerfile
 # syntax=docker/dockerfile:1
 
-ARG NODE_VERSION=24.11.1
+ARG NODE_VERSION=24.22.3
 ARG ALPINE_VERSION=3.22
 
 # ---------- base: imagem e manifestos, comum a todos os estágios ----------

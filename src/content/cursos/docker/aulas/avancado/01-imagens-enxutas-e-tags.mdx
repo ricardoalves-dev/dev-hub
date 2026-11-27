@@ -18,7 +18,7 @@ FROM node:latest
 
 Hoje o `latest` aponta para uma versão do Node; daqui a alguns meses, para a próxima versão principal. O Dockerfile não mudou uma vírgula, mas o build de segunda-feira sai com outro Node, outra versão do npm e outro sistema operacional por baixo. Quando algo quebra, ninguém consegue dizer o que mudou, porque nada no repositório mudou.
 
-Neste curso você usa `node:24-alpine` desde o [primeiro Dockerfile](../../basico/primeiro-dockerfile/), o que já é bem melhor: a versão principal do Node está fixa. Mas essa tag também se move. Ela é republicada a cada versão nova do Node 24 (`24.11.0`, `24.11.1`…) e a cada versão nova do Alpine. Dois devs que construíram a mesma imagem com um mês de diferença podem estar rodando bytes diferentes.
+Neste curso você usa `node:24-alpine` desde o [primeiro Dockerfile](../../basico/primeiro-dockerfile/), o que já é bem melhor: a versão principal do Node está fixa. Mas essa tag também se move. Ela é republicada a cada versão nova do Node 24 (`24.11.0`, `24.12.0`…) e a cada versão nova do Alpine. Dois devs que construíram a mesma imagem com um mês de diferença podem estar rodando bytes diferentes.
 
 E tem o tamanho. Troque o `FROM` da sua API por `node:latest` e construa: a imagem passa de 1 GB, quase tudo ferramentas de compilação e bibliotecas que a sua API nunca usa. Cada deploy baixa isso, cada registry guarda isso, e cada pacote a mais é uma vulnerabilidade em potencial para os scanners de segurança apontarem.
 
@@ -42,8 +42,8 @@ Os tamanhos são aproximados: são os descomprimidos, como o `docker image ls` c
 |---|---|---|
 | `node:latest` | Nada | Tudo, inclusive a versão principal do Node |
 | `node:24-alpine` | A versão principal do Node e a variante | A patch do Node e a versão do Alpine |
-| `node:24.11.1-alpine3.22` | A versão exata do Node e do Alpine | Reconstruções da mesma versão, com correções de segurança dos pacotes do sistema |
-| `node:24.11.1-alpine3.22@sha256:…` | Os bytes exatos | Nada; só muda quando você troca o digest |
+| `node:24.22.3-alpine3.24` | A versão exata do Node e do Alpine | Reconstruções da mesma versão, com correções de segurança dos pacotes do sistema |
+| `node:24.22.3-alpine3.24@sha256:…` | Os bytes exatos | Nada; só muda quando você troca o digest |
 
 Não existe resposta única. O que não pode acontecer é a versão mudar **sem você decidir**. Uma tag exata faz o build ser reproduzível, e a atualização vira um commit, que passa por code review e pelo CI, em vez de uma surpresa.
 
@@ -58,8 +58,8 @@ A escolha da variante é outra decisão: comprar a farinha num saco de 25 kg (a 
 ```text
                  janeiro                    março                     maio
 node:latest      ──▶ Node 24 / Debian 12    ──▶ Node 24 / Debian 13   ──▶ Node 26 / Debian 13
-node:24-alpine   ──▶ 24.11.0 / Alpine 3.22  ──▶ 24.11.1 / Alpine 3.22 ──▶ 24.12.0 / Alpine 3.23
-node:24.11.1-alpine3.22                     ──▶ 24.11.1 / Alpine 3.22 ──▶ 24.11.1 / Alpine 3.22
+node:24-alpine   ──▶ 24.11.0 / Alpine 3.22  ──▶ 24.12.0 / Alpine 3.23 ──▶ 24.22.3 / Alpine 3.24
+node:24.22.3-alpine3.24                     ──▶ 24.22.3 / Alpine 3.24 ──▶ 24.22.3 / Alpine 3.24
 ...@sha256:3f1c…                            ──▶ exatamente os mesmos bytes, para sempre
 ```
 
@@ -77,11 +77,11 @@ docker run --rm node:24-alpine cat /etc/alpine-release
 ```
 
 ```text
-v24.11.1
+v24.22.3
 3.22.2
 ```
 
-Os números da sua saída provavelmente são outros. É com eles que você monta a tag exata: `node:24.11.1-alpine3.22`. A página da imagem no Docker Hub lista todas as tags disponíveis, se preferir conferir por lá.
+Os números da sua saída provavelmente são outros. É com eles que você monta a tag exata: `node:24.22.3-alpine3.24`. A página da imagem no Docker Hub lista todas as tags disponíveis, se preferir conferir por lá.
 
 ### 2. Compare as variantes
 
@@ -113,7 +113,7 @@ Com os números do passo 1, atualize o `FROM` da `minha-api`:
 
 ```dockerfile
 # Node e Alpine em versões exatas: o build de hoje e o de daqui a seis meses saem iguais
-FROM node:24.11.1-alpine3.22
+FROM node:24.22.3-alpine3.24
 
 ENV NODE_ENV=production
 
@@ -129,12 +129,12 @@ EXPOSE 3000
 CMD ["node", "server.js"]
 ```
 
-A versão `24.11.1` é um exemplo. Use a patch mais recente do Node 24 que o passo 1 mostrar para você: fixar uma versão antiga de propósito é trocar um problema (builds imprevisíveis) por outro (correções de segurança que nunca chegam).
+A versão `24.22.3` é um exemplo. Use a patch mais recente do Node 24 que o passo 1 mostrar para você: fixar uma versão antiga de propósito é trocar um problema (builds imprevisíveis) por outro (correções de segurança que nunca chegam).
 
 <Evolucao
   de="docker/basico/primeiro-dockerfile"
   antes="FROM node:24-alpine, uma tag que se move a cada release do Node e do Alpine (ou, pior, FROM node:latest)"
-  agora="FROM node:24.11.1-alpine3.22, tag exata de uma variante escolhida de propósito"
+  agora="FROM node:24.22.3-alpine3.24, tag exata de uma variante escolhida de propósito"
 >
 O build fica reproduzível: a mesma versão do repositório gera a mesma imagem hoje e daqui a seis meses, e uma atualização do Node vira um commit revisável em vez de uma surpresa. Em relação a um `FROM node:latest`, a imagem da API também cai de mais de 1 GB para perto de 170 MB, com menos pacotes para baixar e para conter vulnerabilidades.
 </Evolucao>
@@ -144,20 +144,20 @@ O build fica reproduzível: a mesma versão do repositório gera a mesma imagem 
 Uma tag exata ainda pode ser **republicada**: os mantenedores reconstroem a mesma versão para incluir correções de pacotes do sistema. Normalmente isso é bom. Quando você precisa da garantia de que nenhum byte mudou (um ambiente regulado, a investigação de um bug, um build auditável), fixe o digest:
 
 ```bash
-docker buildx imagetools inspect node:24.11.1-alpine3.22
+docker buildx imagetools inspect node:24.22.3-alpine3.24
 ```
 
 ```text
-Name:      docker.io/library/node:24.11.1-alpine3.22
+Name:      docker.io/library/node:24.22.3-alpine3.24
 MediaType: application/vnd.oci.image.index.v1+json
 Digest:    sha256:3f1c…
 
 Manifests:
-  Name:      docker.io/library/node:24.11.1-alpine3.22@sha256:9ab2…
+  Name:      docker.io/library/node:24.22.3-alpine3.24@sha256:9ab2…
   MediaType: application/vnd.oci.image.manifest.v1+json
   Platform:  linux/amd64
 
-  Name:      docker.io/library/node:24.11.1-alpine3.22@sha256:c47e…
+  Name:      docker.io/library/node:24.22.3-alpine3.24@sha256:c47e…
   MediaType: application/vnd.oci.image.manifest.v1+json
   Platform:  linux/arm64/v8
   …
@@ -166,7 +166,7 @@ Manifests:
 Copie o `Digest` do topo, o da linha `MediaType: …image.index…`, e coloque-o depois da tag:
 
 ```dockerfile
-FROM node:24.11.1-alpine3.22@sha256:3f1c…
+FROM node:24.22.3-alpine3.24@sha256:3f1c…
 ```
 
 Troque o `3f1c…` pelo digest completo que o comando mostrou para você. Com tag e digest juntos, quem manda é o digest; a tag fica como documentação para quem lê. O preço é que atualizar passa a ser trabalho manual. Ferramentas como o Dependabot e o Renovate abrem pull requests sozinhas quando sai uma versão ou um digest novo, e isso vale para tags exatas também.
@@ -191,7 +191,7 @@ As duas tags apontam para a mesma imagem (o mesmo `IMAGE ID`). A subexpressão `
 A saída do `imagetools inspect` mostrou algo que você ainda não tinha visto: uma tag não aponta para uma imagem, mas para um **índice** (*image index*), uma lista com uma imagem por plataforma. Quando você faz `pull`, o Docker escolhe sozinho a da arquitetura da sua máquina. É por isso que o mesmo `node:24-alpine` funciona num notebook Intel e num Mac com Apple Silicon.
 
 ```text
-node:24.11.1-alpine3.22  ──▶  índice  sha256:3f1c…   ← o digest que você fixou
+node:24.22.3-alpine3.24  ──▶  índice  sha256:3f1c…   ← o digest que você fixou
                                 ├─ linux/amd64     sha256:9ab2…
                                 ├─ linux/arm64/v8  sha256:c47e…
                                 └─ …outras plataformas
@@ -228,7 +228,7 @@ Troque `registry.exemplo.com` pelo seu registry (no Docker Hub, `seu-usuario/min
 
 - `node:latest` muda até de versão principal sem aviso; `node:24-alpine` fixa a principal, mas a patch do Node e o Alpine continuam se movendo.
 - Escolha a variante de propósito: `alpine` (menor, com `musl`), `slim` (Debian enxuto, a saída quando o Alpine dá problema) ou a completa, só para estágios de build.
-- Fixe a tag exata (`node:24.11.1-alpine3.22`) para builds reproduzíveis e atualize com um commit, de preferência automatizado por Dependabot ou Renovate. O digest (`@sha256:…`) garante os bytes exatos.
+- Fixe a tag exata (`node:24.22.3-alpine3.24`) para builds reproduzíveis e atualize com um commit, de preferência automatizado por Dependabot ou Renovate. O digest (`@sha256:…`) garante os bytes exatos.
 - Marque as suas imagens com versão e commit; não faça deploy de `latest`.
 - Uma tag aponta para um índice com uma imagem por plataforma. Fixe o digest do índice e use `docker buildx build --platform` para construir para `amd64` e `arm64`.
 
@@ -239,7 +239,7 @@ Troque `registry.exemplo.com` pelo seu registry (no Docker Hub, `seu-usuario/min
       enunciado: "Um Dockerfile com FROM node:24-alpine não muda há três meses, mas o build de hoje gerou uma imagem diferente da anterior. Por quê?",
       alternativas: [
         { texto: "Porque o cache de build expira depois de algumas semanas.", explicacao: "O cache não muda o resultado: ele só evita refazer passos. A diferença vem da imagem base, que mudou sob a mesma tag." },
-        { texto: "Porque a tag 24-alpine é republicada a cada patch do Node e do Alpine.", correta: true, explicacao: "A tag fixa só a versão principal e a variante. Para o build não mudar sozinho, use a tag exata, como node:24.11.1-alpine3.22, ou o digest." },
+        { texto: "Porque a tag 24-alpine é republicada a cada patch do Node e do Alpine.", correta: true, explicacao: "A tag fixa só a versão principal e a variante. Para o build não mudar sozinho, use a tag exata, como node:24.22.3-alpine3.24, ou o digest." },
         { texto: "Porque o Docker sempre baixa a versão mais nova do Node disponível.", explicacao: "O Docker baixa o que a tag indica. Quem decide o que ela indica são os mantenedores da imagem, que a republicam." },
       ],
     },
@@ -252,7 +252,7 @@ Troque `registry.exemplo.com` pelo seu registry (no Docker Hub, `seu-usuario/min
       ],
     },
     {
-      enunciado: "Você fixou FROM node:24.11.1-alpine3.22@sha256:… copiando o digest da imagem linux/amd64 de dentro do índice. Qual é o efeito colateral?",
+      enunciado: "Você fixou FROM node:24.22.3-alpine3.24@sha256:… copiando o digest da imagem linux/amd64 de dentro do índice. Qual é o efeito colateral?",
       alternativas: [
         { texto: "Em Macs com Apple Silicon, o build roda emulado, como amd64.", correta: true, explicacao: "O digest de uma imagem de dentro do índice fixa também a arquitetura: com QEMU o build funciona, mas lento, e sem emulação falha. O digest do índice mantém a escolha automática por plataforma." },
         { texto: "Nenhum: um digest sempre aponta para todas as arquiteturas.", explicacao: "Só o digest do índice cobre todas as plataformas. Cada imagem de dentro dele tem um digest próprio, de uma arquitetura só." },

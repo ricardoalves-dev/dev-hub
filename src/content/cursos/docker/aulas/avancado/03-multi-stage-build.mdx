@@ -15,7 +15,7 @@ Até aqui a `minha-api` era JavaScript puro: o que você escrevia era o que o No
 Com um Dockerfile de um estágio só, a conta não fecha. Para compilar, você precisa instalar as `devDependencies`; depois de compilar, elas ficam na imagem, junto com o código-fonte TypeScript que ninguém mais vai ler:
 
 ```dockerfile
-FROM node:24.11.1-alpine3.22
+FROM node:24.22.3-alpine3.24
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci                  # instala TUDO, inclusive o compilador
@@ -186,8 +186,10 @@ process.on("SIGTERM", () => {
 O `pg` é um pacote CommonJS; o `import pg from "pg"` seguido de `pg.Pool` é a forma que funciona em qualquer versão dele a partir de um módulo ES. Atualize o lockfile, como no básico, com a imagem fixada:
 
 ```bash
-docker run --rm -v "$PWD":/app -w /app node:24.11.1-alpine3.22 npm install --package-lock-only
+docker run --rm -v "$PWD":/app -w /app node:24.22.3-alpine3.24 npm install --package-lock-only
 ```
+
+(No Git Bash do Windows, use `MSYS_NO_PATHCONV=1` e `"$(pwd -W)"`, como no básico.)
 
 E acrescente ao `.dockerignore` a pasta `dist`, para um build feito na sua máquina nunca ir parar no contexto:
 
@@ -202,7 +204,7 @@ dist
 # syntax=docker/dockerfile:1
 
 # ---------- build: compila o TypeScript ----------
-FROM node:24.11.1-alpine3.22 AS build
+FROM node:24.22.3-alpine3.24 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Sem NODE_ENV=production aqui: o build precisa das devDependencies
@@ -212,13 +214,13 @@ COPY src ./src
 RUN npm run build
 
 # ---------- prod-deps: só as dependências de produção ----------
-FROM node:24.11.1-alpine3.22 AS prod-deps
+FROM node:24.22.3-alpine3.24 AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 # ---------- runtime: a imagem final ----------
-FROM node:24.11.1-alpine3.22 AS runtime
+FROM node:24.22.3-alpine3.24 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 # O package.json fica: é ele que diz ao Node que dist/*.js são módulos ES

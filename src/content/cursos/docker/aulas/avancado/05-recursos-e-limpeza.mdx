@@ -75,7 +75,7 @@ Sem o `--no-stream`, a tela atualiza em tempo real, como um `top` dos containers
 Um container com 64 MB de memória e um processo que aloca 1 MB por iteração, sem parar:
 
 ```bash
-docker run --name oom --memory 64m --memory-swap 64m node:24.11.1-alpine3.22 \
+docker run --name oom --memory 64m --memory-swap 64m node:24.22.3-alpine3.24 \
   node -e "const b = []; while (true) b.push(Buffer.alloc(1024 * 1024))"
 echo $?
 docker inspect --format '{{.State.OOMKilled}} {{.State.ExitCode}}' oom

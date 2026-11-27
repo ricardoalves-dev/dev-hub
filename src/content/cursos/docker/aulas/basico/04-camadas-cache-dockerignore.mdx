@@ -67,7 +67,7 @@ Cada linha é uma camada ou um metadado, da mais recente (no topo) à mais antig
 ```text
 IMAGE          CREATED         CREATED BY                              SIZE
 3f1c…          2 minutes ago   CMD ["node" "server.js"]                0B
-<missing>      2 minutes ago   EXPOSE map[3000/tcp:{}]                 0B
+<missing>      2 minutes ago   EXPOSE 3000/tcp                         0B
 <missing>      2 minutes ago   RUN /bin/sh -c npm install # buildkit   …MB
 <missing>      2 minutes ago   COPY . . # buildkit                     …kB
 <missing>      2 minutes ago   WORKDIR /app                            0B
@@ -93,7 +93,7 @@ Sem Node na máquina, use um container que enxergue a pasta atual:
 docker run --rm -v "$PWD":/app -w /app node:24-alpine npm install --package-lock-only
 ```
 
-No PowerShell, troque `"$PWD"` por `"${PWD}"`. O `-v` monta a pasta do projeto dentro do container, assunto do nível médio, e o `--package-lock-only` gera só o `package-lock.json`, sem criar `node_modules`. No Linux, o arquivo é criado com dono `root`; um `sudo chown $USER package-lock.json` resolve.
+No PowerShell o comando funciona como está. No Git Bash do Windows, rode com `MSYS_NO_PATHCONV=1` na frente e troque `"$PWD"` por `"$(pwd -W)"`; sem isso o Git Bash converte `/app` num caminho do Windows e a montagem chega vazia. O `-v` monta a pasta do projeto dentro do container, assunto do nível médio, e o `--package-lock-only` gera só o `package-lock.json`, sem criar `node_modules`. No Linux, o arquivo é criado com dono `root`; um `sudo chown $USER package-lock.json` resolve.
 
 ### 3. Reordene o Dockerfile
 
