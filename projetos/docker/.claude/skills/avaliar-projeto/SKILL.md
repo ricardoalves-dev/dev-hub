@@ -1,5 +1,6 @@
 ---
 name: avaliar-projeto
+argument-hint: "[completo]"
 description: >
   Avalia o projeto final (Task Manager API containerizada) contra os critérios do README.md.
   Use quando o estudante pedir para avaliar, validar ou conferir o progresso do projeto, verificar
@@ -27,12 +28,12 @@ Identificar o modo pelo argumento recebido:
 * **Padrão** (`/avaliar-projeto`, sem argumento, ou pedidos como "verifica se a etapa atual está concluída"): valida **somente a primeira etapa pendente** do roadmap. Segue o fluxo completo abaixo, incluindo a decisão de marcar ou não os checkboxes.
 * **Completo** (`/avaliar-projeto completo`, ou pedidos como "avalia o projeto inteiro", "relatório geral"): avalia **todas as etapas do roadmap e todos os requisitos** do README (requisitos funcionais e requisitos Docker 1 a 5) e gera um relatório geral. Neste modo a skill **não altera nenhum arquivo**, nem os checkboxes do README, mesmo que encontre etapas 100% atendidas.
 
-Se o argumento for ambíguo, usar o modo padrão.
+Se o argumento não for vazio nem `completo` (ou se o pedido for ambíguo), usar o modo **completo**, que é somente leitura, ou perguntar ao estudante qual modo ele quer. Nunca escolher o modo padrão, que altera o README, na dúvida.
 
 No modo padrão, a skill deve:
 
 1. Identificar a primeira etapa ainda pendente no roadmap do `README.md`.
-2. Identificar os requisitos dessa etapa.
+2. Identificar os requisitos dessa etapa: **todos** os itens dela, marcados (`[x]`) ou não (`[ ]`).
 3. Identificar a stack do projeto.
 4. Inspecionar o estado atual do repositório.
 5. Analisar os commits relevantes para determinar o que foi implementado.
@@ -52,7 +53,7 @@ No modo padrão, a skill deve:
 
 **Nunca marcar uma etapa como concluída apenas porque parece ter sido implementada.**
 
-Cada checkbox da etapa deve possuir evidência concreta no repositório.
+Cada checkbox da etapa deve possuir evidência concreta no repositório, **inclusive os que já estiverem marcados com `[x]`**. Um item marcado à mão sem evidência não conta como atendido.
 
 A implementação deve ser considerada concluída somente quando todos os requisitos verificáveis da etapa estiverem satisfeitos.
 
@@ -86,7 +87,7 @@ Nesse caso, a etapa pendente é:
 Etapa 2 — Modelagem de dados
 ```
 
-No modo padrão, a skill deve analisar **somente essa etapa**.
+No modo padrão, a skill deve analisar **somente essa etapa**, verificando **todos** os itens dela. Se a etapa tiver itens já marcados com `[x]` (por exemplo, marcados à mão pelo estudante), eles também são requisitos e precisam ser verificados de novo: a marcação não é evidência.
 
 Não deve antecipar ou marcar etapas posteriores.
 
@@ -138,6 +139,8 @@ git show <commit>
 git diff <commit-anterior>..<commit-atual>
 ```
 
+Cuidado com secrets: antes de rodar `git show` ou `git diff` sem filtro, conferir com `git show --stat <commit>` se o commit toca arquivos de ambiente (`.env`, `*.env`, arquivos com credenciais). Nesse caso, excluir esses arquivos da saída (ex.: `git show <commit> -- . ':(exclude).env'`) e só verificar **se** foram versionados, nunca o conteúdo.
+
 A análise deve considerar tanto os commits quanto o estado atual dos arquivos.
 
 Se o diretório não for um repositório Git ou não tiver commits, informar isso no relatório e avaliar apenas pelo estado dos arquivos, deixando claro que não houve evidência de commits.
@@ -170,11 +173,14 @@ Para cada item, procurar evidências concretas no projeto.
 
 Classificar cada requisito como:
 
-* `ATENDIDO`
-* `PARCIAL`
-* `NÃO ATENDIDO`
+* `ATENDIDO`: há evidência concreta (arquivo, conteúdo, commit ou teste executado);
+* `PARCIAL`: há evidência de parte do item;
+* `NÃO ATENDIDO`: não há evidência, ou a evidência contradiz o item;
+* `NÃO VALIDADO`: o item depende de uma verificação dinâmica (ex.: subir os containers, chamar os endpoints) que não pôde ser executada neste ambiente.
 
-Não considerar um requisito `PARCIAL` como concluído.
+Não considerar um requisito `PARCIAL` ou `NÃO VALIDADO` como concluído.
+
+Um item já marcado com `[x]` no README e sem evidência é `NÃO ATENDIDO`. A skill **não desmarca** esse item: apenas o relata como "marcado sem evidência".
 
 No modo completo, montar uma matriz por etapa e uma matriz para os requisitos funcionais e os requisitos Docker 1 a 5.
 
@@ -226,7 +232,7 @@ ou ferramentas equivalentes disponíveis no ambiente.
 
 Para cada etapa avaliada:
 
-1. Ler os itens `- [ ]` da etapa no README. Cada item é um requisito.
+1. Ler **todos** os itens da etapa no README (`- [ ]` e `- [x]`). Cada item é um requisito, marcado ou não, e é verificado do zero.
 2. Ler também os trechos das seções "Requisitos funcionais da aplicação" e "Requisitos Docker" relacionados à etapa, para entender a intenção do item.
 3. Traduzir cada item para a stack identificada no passo 2 e procurar a evidência equivalente. Exemplos:
 
@@ -245,13 +251,25 @@ Para cada etapa avaliada:
 
    * não considerar credenciais hardcoded como atendimento a um requisito de variáveis de ambiente;
    * não considerar um `.env.example` com valores reais de credenciais como boa implementação;
-   * verificar se `.env` está no `.gitignore` **e** se não foi versionado (`git ls-files`, histórico).
+   * verificar se `.env` está no `.gitignore` **e** se não foi versionado (`git ls-files .env`, `git log --all --oneline -- .env`), sem exibir o conteúdo (veja a seção 10).
 
 5. Requisitos dinâmicos (ex.: Etapa 8, "subir com `docker compose up`", "testar os endpoints", "dados persistem após `docker compose down`", "não roda como root", "PostgreSQL inacessível pelo host"):
 
    * executar os testes somente quando o ambiente permitir (Docker disponível) e sem destruir dados do estudante: **nunca** usar `docker compose down -v` nem `docker volume rm`;
+   * **nunca** rodar `docker compose up` em primeiro plano (ele não termina e trava a avaliação). Usar:
+
+     ```bash
+     docker compose up -d --wait      # sobe em segundo plano e espera os healthchecks
+     docker compose ps
+     # ... chamadas aos endpoints, whoami/id, tentativa de conexão ao PostgreSQL pelo host ...
+     docker compose down              # sem -v, para o teste de persistência
+     docker compose up -d --wait      # sobe de novo e confere se os dados continuam lá
+     docker compose down              # deixa o ambiente como estava, ainda sem -v
+     ```
+
+   * não usar `docker compose config` sem filtro, porque ele imprime os valores do `.env` já resolvidos;
    * quando executar, citar os comandos e o resultado obtido;
-   * quando não puder executar, deixar explícito no relatório e classificar o item como não validado, nunca como `ATENDIDO`.
+   * quando não puder executar (ex.: Docker indisponível no ambiente do Claude Code), classificar o item como `NÃO VALIDADO`, nunca como `ATENDIDO`, e dizer ao estudante como destravar: rodar `/avaliar-projeto` de novo com o Claude Code aberto numa máquina com Docker instalado e em execução, ou executar ele mesmo os comandos acima e colar o resultado.
 
 **Não afirmar que um requisito dinâmico foi validado se ele não foi realmente executado.**
 
@@ -266,6 +284,8 @@ Se um item do README for vago a ponto de não permitir verificação objetiva, c
 Após validar todos os requisitos da etapa:
 
 ### Caso todos estejam atendidos
+
+Todos os itens da etapa, marcados ou não, precisam estar `ATENDIDO`.
 
 Atualizar o `README.md`.
 
@@ -293,7 +313,9 @@ Garantir que a única alteração seja o checklist da etapa validada.
 
 ### Caso algum requisito não esteja atendido
 
-**Não modificar o `README.md`.**
+Vale para qualquer item `PARCIAL`, `NÃO ATENDIDO` ou `NÃO VALIDADO`, incluindo itens que já estavam marcados com `[x]`.
+
+**Não modificar o `README.md`.** Não desmarcar itens marcados sem evidência: apenas relatá-los.
 
 Produzir um relatório contendo:
 
@@ -306,6 +328,10 @@ Requisitos:
 [x] Requisito atendido
 [ ] Requisito não atendido
 [~] Requisito parcialmente atendido
+[?] Requisito não validado (verificação dinâmica não executada)
+
+Marcados no README sem evidência:
+- ...
 
 O que falta:
 - ...
@@ -392,7 +418,18 @@ Foi encontrada uma credencial potencialmente exposta em <arquivo>.
 O valor não será exibido por segurança.
 ```
 
-Não imprimir o conteúdo do `.env` na resposta. Para conferir se uma variável existe, citar apenas o nome dela.
+Cuidados ao inspecionar:
+
+* nunca rodar `cat`, `type`, `less` ou `grep` sem filtro em `.env` (ou arquivos de ambiente equivalentes), nem imprimir diffs que contenham valores de secrets;
+* para conferir quais variáveis existem, listar **apenas os nomes**, por exemplo:
+
+  ```bash
+  cut -d= -f1 .env | grep -v '^#'
+  ```
+
+* ao procurar credenciais hardcoded, usar buscas que mostrem só o arquivo (ex.: `grep -rl "PASSWORD" .`) e, se for preciso olhar a linha, não reproduzir o valor na resposta;
+* o mesmo vale para `git show` e `git log -p` em commits que tocam arquivos de ambiente (veja a seção 3);
+* não imprimir o conteúdo do `.env` na resposta. Para conferir se uma variável existe, citar apenas o nome dela.
 
 ---
 
@@ -449,6 +486,15 @@ O README.md não foi alterado.
 
 - [ ] ...
 
+### Marcados no README sem evidência
+
+- [x] ... (marcado, mas sem evidência: conta como NÃO ATENDIDO; não foi desmarcado)
+
+### Não validado
+
+- [?] ... (verificação dinâmica não executada e o motivo)
+- Para destravar: abra o Claude Code numa máquina com Docker em execução e rode `/avaliar-projeto` de novo, ou execute os comandos indicados e cole o resultado.
+
 ### O que falta
 
 - ...
@@ -477,7 +523,7 @@ Nenhum arquivo foi alterado.
 | ... | ... | ... |
 
 Divergências com o README:
-- Etapas marcadas como concluídas mas com itens não atendidos: ...
+- Itens marcados com [x] sem evidência (não foram desmarcados): ...
 - Etapas atendidas mas ainda não marcadas: ... (rode /avaliar-projeto para marcá-las, uma por vez)
 
 ### Etapa X — Nome
@@ -495,6 +541,7 @@ Divergências com o README:
 ### Não validado
 
 - ... (requisitos dinâmicos não executados e o motivo)
+- Para destravar: abra o Claude Code numa máquina com Docker em execução e rode a avaliação de novo.
 
 ### Próximos passos
 
