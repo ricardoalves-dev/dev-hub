@@ -1,0 +1,15 @@
+titulo: "Docker"
+icone: "🐳"
+cor: "#1D63ED"
+resumo: "Empacote e rode aplicações em containers, do primeiro docker run a imagens enxutas e seguras com Compose e multi-stage build."
+esforco: "≈ 15 h"
+docOficial:
+  titulo: "Documentação oficial do Docker"
+  url: "https://docs.docker.com/"
+prerequisitos:
+  cursos: []
+  conhecimentos:
+    - "Usar o terminal no dia a dia"
+    - "Git básico"
+    - "Noções de HTTP e APIs REST"
+    - "Saber criar uma API REST simples em alguma linguagem"

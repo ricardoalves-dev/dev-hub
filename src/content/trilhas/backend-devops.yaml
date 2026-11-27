@@ -1,0 +1,4 @@
+titulo: "Backend & DevOps"
+resumo: "Do container ao deploy: as ferramentas para empacotar, rodar e entregar serviços de backend com confiança."
+cursos:
+  - docker
