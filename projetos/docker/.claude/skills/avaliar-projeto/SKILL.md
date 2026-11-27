@@ -139,7 +139,7 @@ git show <commit>
 git diff <commit-anterior>..<commit-atual>
 ```
 
-Cuidado com secrets: antes de rodar `git show` ou `git diff` sem filtro, conferir com `git show --stat <commit>` se o commit toca arquivos de ambiente (`.env`, `*.env`, arquivos com credenciais). Nesse caso, excluir esses arquivos da saída (ex.: `git show <commit> -- . ':(exclude).env'`) e só verificar **se** foram versionados, nunca o conteúdo.
+Cuidado com secrets: antes de rodar `git show` ou `git diff` sem filtro, conferir com `git show --stat <commit>` se o commit toca arquivos de ambiente ou de secret (`.env`, `*.env`, todo arquivo referenciado em `secrets:` → `file:` no arquivo do Compose, como `secrets/db_password.txt`, e outros arquivos com credenciais). Nesse caso, excluir esses arquivos da saída (ex.: `git show <commit> -- . ':(exclude).env' ':(exclude)secrets/'`) e só verificar **se** foram versionados, nunca o conteúdo.
 
 A análise deve considerar tanto os commits quanto o estado atual dos arquivos.
 
@@ -222,7 +222,7 @@ grep -R "..." .
 cat <arquivo>
 ```
 
-ou ferramentas equivalentes disponíveis no ambiente.
+ou ferramentas equivalentes disponíveis no ambiente. Exceção: `.env` e arquivos de secret nunca são abertos com `cat` nem equivalentes (veja a seção 10).
 
 ---
 
@@ -245,13 +245,14 @@ Para cada etapa avaliada:
    * "cache de layers" → no `Dockerfile`, o manifesto de dependências (e o lock) copiado e as dependências instaladas antes de copiar o restante do código;
    * "imagem slim/alpine" → a imagem do estágio final (o último `FROM`), não a do estágio de build;
    * "usuário não-root" → instrução `USER` (ou equivalente) efetiva no estágio final;
-   * "PostgreSQL sem porta para o host" → nenhum `ports:` no serviço do banco no `compose.yml` / `docker-compose.yml`.
+   * "PostgreSQL sem porta para o host" → nenhum `ports:` no serviço do banco no arquivo do Compose que existir no projeto: `compose.yaml` (ou `compose.yml`/`docker-compose.yml`).
 
 4. Requisitos de segurança e de configuração valem para qualquer stack:
 
    * não considerar credenciais hardcoded como atendimento a um requisito de variáveis de ambiente;
    * não considerar um `.env.example` com valores reais de credenciais como boa implementação;
-   * verificar se `.env` está no `.gitignore` **e** se não foi versionado (`git ls-files .env`, `git log --all --oneline -- .env`), sem exibir o conteúdo (veja a seção 10).
+   * verificar se `.env` está no `.gitignore` **e** se não foi versionado (`git ls-files .env`, `git log --all --oneline -- .env`), sem exibir o conteúdo (veja a seção 10);
+   * tratar como secret **todo arquivo referenciado em `secrets:` → `file:`** no arquivo do Compose (ex.: `secrets/db_password.txt`, lido pelo banco com `POSTGRES_PASSWORD_FILE`). Para cada um, verificar que não está versionado nem esteve no histórico (`git ls-files <arquivo>`, `git log --all --oneline -- <arquivo>`), que está no `.gitignore` e no `.dockerignore`, e que o `README.md`/`.env.example` explicam como criá-lo. Nunca abrir nem exibir o conteúdo (veja a seção 10). Um arquivo de secret versionado deixa o item de secrets (Etapas 5 e 9) como `NÃO ATENDIDO`, mesmo que `grep -rl "PASSWORD" .` não o encontre, já que ele costuma conter só o valor da senha.
 
 5. Requisitos dinâmicos (ex.: Etapa 8, "subir com `docker compose up`", "testar os endpoints", "dados persistem após `docker compose down`", "não roda como root", "PostgreSQL inacessível pelo host"):
 
@@ -363,7 +364,7 @@ Ela não deve:
 * criar arquivos para corrigir problemas;
 * implementar endpoints;
 * alterar Dockerfile;
-* alterar `compose.yml`;
+* alterar o arquivo do Compose (`compose.yaml`, `compose.yml` ou `docker-compose.yml`);
 * instalar dependências;
 * criar migrations;
 * modificar código da aplicação;
@@ -403,7 +404,7 @@ A skill não cria commits.
 
 Nunca expor secrets encontrados durante a análise.
 
-Se houver credenciais reais no código, `.env`, histórico Git ou outros arquivos:
+Se houver credenciais reais no código, `.env`, arquivos de secret do Compose, histórico Git ou outros arquivos:
 
 * não reproduzir o valor da credencial no relatório;
 * informar apenas que existe uma credencial potencialmente exposta;
@@ -420,7 +421,7 @@ O valor não será exibido por segurança.
 
 Cuidados ao inspecionar:
 
-* nunca rodar `cat`, `type`, `less` ou `grep` sem filtro em `.env` (ou arquivos de ambiente equivalentes), nem imprimir diffs que contenham valores de secrets;
+* nunca rodar `cat`, `type`, `less`, `git show` ou `grep` sem filtro em `.env` (ou arquivos de ambiente equivalentes) nem em arquivos de secret (todo arquivo referenciado em `secrets:` → `file:` no arquivo do Compose), nem imprimir diffs que contenham valores de secrets. Desses arquivos, verificar só se existem, se estão no `.gitignore`/`.dockerignore` e se foram versionados (`git ls-files <arquivo>`, `git log --all --oneline -- <arquivo>`);
 * para conferir quais variáveis existem, listar **apenas os nomes**, por exemplo:
 
   ```bash
@@ -428,7 +429,7 @@ Cuidados ao inspecionar:
   ```
 
 * ao procurar credenciais hardcoded, usar buscas que mostrem só o arquivo (ex.: `grep -rl "PASSWORD" .`) e, se for preciso olhar a linha, não reproduzir o valor na resposta;
-* o mesmo vale para `git show` e `git log -p` em commits que tocam arquivos de ambiente (veja a seção 3);
+* o mesmo vale para `git show` e `git log -p` em commits que tocam arquivos de ambiente ou de secret (veja a seção 3);
 * não imprimir o conteúdo do `.env` na resposta. Para conferir se uma variável existe, citar apenas o nome dela.
 
 ---

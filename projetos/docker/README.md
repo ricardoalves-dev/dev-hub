@@ -47,7 +47,7 @@ As tarefas devem ser persistidas em um banco de dados relacional (**PostgreSQL**
 
 ### 2. Docker Compose
 - Orquestrar os serviços: **aplicação + banco de dados**
-- Usar **variáveis de ambiente via arquivo `.env`** (sem credenciais escritas direto no `compose.yml`). A senha do banco pode ficar no `.env` ou num **secret do Compose** (arquivo montado em `/run/secrets/`, lido com `POSTGRES_PASSWORD_FILE`); as duas formas são aceitas. Se usar o secret, documente no `README.md` e no `.env.example` como criar o arquivo, e mantenha-o fora do Git (no `.gitignore`)
+- Usar **variáveis de ambiente via arquivo `.env`** (sem credenciais escritas direto no arquivo do Compose: `compose.yaml`, ou `compose.yml`/`docker-compose.yml`). A senha do banco pode ficar no `.env` ou num **secret do Compose** (arquivo montado em `/run/secrets/`, lido com `POSTGRES_PASSWORD_FILE`); as duas formas são aceitas. Se usar o secret, documente no `README.md` e no `.env.example` como criar o arquivo, e mantenha-o fora do Git (no `.gitignore`).
 - Configurar **healthcheck** no serviço do banco de dados
 - O serviço da aplicação deve aguardar o banco estar saudável antes de subir (`depends_on` com `condition`)
 - Expor apenas as portas **estritamente necessárias** ao host
@@ -93,15 +93,16 @@ Checklist para implementar o projeto de forma incremental, uma etapa por vez, at
 - [ ] Criar `Dockerfile` com **multi-stage build** (estágio de build separado do runtime)
 - [ ] Usar imagem final **slim/alpine** (ou equivalente mínima)
 - [ ] Configurar **usuário não-root** para rodar o processo
-- [ ] Criar `.dockerignore` (dependências instaladas localmente, `.git`, `.env`, artefatos de build etc.)
+- [ ] Criar `.dockerignore` (dependências instaladas localmente, `.git`, `.env`, `secrets/` se usar secrets do Compose, artefatos de build etc.)
 - [ ] Ordenar as instruções do Dockerfile para **maximizar o cache de layers** (arquivos de manifesto de dependências copiados e dependências instaladas antes do código-fonte)
 
 ### Etapa 5 — Variáveis de ambiente e secrets
 - [ ] Criar arquivo `.env.example` documentando as variáveis necessárias
 - [ ] Garantir que `.env` está no `.gitignore` (nenhuma credencial versionada)
+- [ ] Se usar secret do Compose: manter o arquivo do secret fora do Git (no `.gitignore`) e documentar no `README.md` e no `.env.example` como criá-lo
 
 ### Etapa 6 — Docker Compose: banco de dados
-- [ ] Adicionar serviço PostgreSQL usando variáveis do `.env`
+- [ ] Adicionar serviço PostgreSQL usando variáveis do `.env` (ou `POSTGRES_PASSWORD_FILE` com secret do Compose)
 - [ ] Configurar **named volume** para persistência dos dados
 - [ ] Configurar **healthcheck** do banco de dados
 - [ ] Garantir que o PostgreSQL **não** exponha porta para o host
