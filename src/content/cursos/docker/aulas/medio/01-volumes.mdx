@@ -18,7 +18,7 @@ docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 pos
 
 Crie tabelas, insira dados, trabalhe o dia inteiro nele. Basta um `docker stop pg` (que, com o `--rm`, também remove o container) e tudo some. Sem o `--rm`, o resultado é o mesmo no primeiro `docker rm`.
 
-O motivo você já conhece da [primeira aula do básico](/dev-hub/cursos/docker/basico/imagens-containers-registry/): o que o processo grava vai para a **camada gravável** do container, e essa camada existe só enquanto o container existe. (No caso do Postgres há um detalhe, visto mais adiante nesta aula: a imagem desvia os dados para um volume anônimo, que se perde do mesmo jeito.) Isso é ótimo para a aplicação, que deve ser descartável e recriada a partir da imagem a qualquer momento. Para um banco de dados, é inaceitável.
+O motivo você já conhece da [primeira aula do básico](../../basico/imagens-containers-registry/): o que o processo grava vai para a **camada gravável** do container, e essa camada existe só enquanto o container existe. (No caso do Postgres há um detalhe, visto mais adiante nesta aula: a imagem desvia os dados para um volume anônimo, que se perde do mesmo jeito.) Isso é ótimo para a aplicação, que deve ser descartável e recriada a partir da imagem a qualquer momento. Para um banco de dados, é inaceitável.
 
 Você precisa separar duas coisas que até aqui andavam juntas: o **container**, que é descartável, e os **dados**, que não são.
 

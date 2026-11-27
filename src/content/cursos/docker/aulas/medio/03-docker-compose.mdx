@@ -10,7 +10,7 @@ import Quiz from "../../../../../components/Quiz.astro";
 
 ## O problema: comandos demais para lembrar
 
-Para subir a API e o banco da [aula anterior](/dev-hub/cursos/docker/medio/networks/), você precisou de tudo isto, nesta ordem:
+Para subir a API e o banco da [aula anterior](../networks/), você precisou de tudo isto, nesta ordem:
 
 ```bash
 docker build -t minha-api:2.0 .
@@ -133,7 +133,7 @@ O Compose cria uma rede padrão (`<projeto>_default`) mesmo que você não decla
 </Callout>
 
 <Callout tipo="atencao">
-A senha está escrita direto no `compose.yaml`, que vai para o Git. Para um ambiente local com uma senha de mentira, isso ainda é tolerável, mas não é como se faz. A [próxima aula](/dev-hub/cursos/docker/medio/variaveis-de-ambiente/) tira as credenciais do arquivo.
+A senha está escrita direto no `compose.yaml`, que vai para o Git. Para um ambiente local com uma senha de mentira, isso ainda é tolerável, mas não é como se faz. A [próxima aula](../variaveis-de-ambiente/) tira as credenciais do arquivo.
 </Callout>
 
 ### 2. Suba a stack
@@ -169,7 +169,7 @@ docker compose up -d
 curl http://localhost:3000/visitas    # {"visitas":1}
 ```
 
-Resolver isso de verdade, sem depender de sorte, é o assunto da [última aula do nível](/dev-hub/cursos/docker/medio/healthcheck-depends-on/).
+Resolver isso de verdade, sem depender de sorte, é o assunto da [última aula do nível](../healthcheck-depends-on/).
 
 <Evolucao
   de="docker/basico/primeiros-comandos"
@@ -218,7 +218,7 @@ Evite a chave `container_name`, comum em exemplos antigos. Com ela, o container 
 
 ### 4. Um arquivo extra para desenvolvimento
 
-O bind mount com `node --watch` da [aula de volumes](/dev-hub/cursos/docker/medio/volumes/) também cabe no Compose. Em vez de alterar o `compose.yaml`, que descreve o ambiente “de verdade”, crie um `compose.dev.yaml` só com o que muda no desenvolvimento:
+O bind mount com `node --watch` da [aula de volumes](../volumes/) também cabe no Compose. Em vez de alterar o `compose.yaml`, que descreve o ambiente “de verdade”, crie um `compose.dev.yaml` só com o que muda no desenvolvimento:
 
 ```yaml
 services:

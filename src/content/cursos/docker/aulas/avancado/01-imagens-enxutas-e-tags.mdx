@@ -18,7 +18,7 @@ FROM node:latest
 
 Hoje o `latest` aponta para uma versão do Node; daqui a alguns meses, para a próxima versão principal. O Dockerfile não mudou uma vírgula, mas o build de segunda-feira sai com outro Node, outra versão do npm e outro sistema operacional por baixo. Quando algo quebra, ninguém consegue dizer o que mudou, porque nada no repositório mudou.
 
-Neste curso você usa `node:24-alpine` desde o [primeiro Dockerfile](/dev-hub/cursos/docker/basico/primeiro-dockerfile/), o que já é bem melhor: a versão principal do Node está fixa. Mas essa tag também se move. Ela é republicada a cada versão nova do Node 24 (`24.11.0`, `24.11.1`…) e a cada versão nova do Alpine. Dois devs que construíram a mesma imagem com um mês de diferença podem estar rodando bytes diferentes.
+Neste curso você usa `node:24-alpine` desde o [primeiro Dockerfile](../../basico/primeiro-dockerfile/), o que já é bem melhor: a versão principal do Node está fixa. Mas essa tag também se move. Ela é republicada a cada versão nova do Node 24 (`24.11.0`, `24.11.1`…) e a cada versão nova do Alpine. Dois devs que construíram a mesma imagem com um mês de diferença podem estar rodando bytes diferentes.
 
 E tem o tamanho. Troque o `FROM` da sua API por `node:latest` e construa: a imagem passa de 1 GB, quase tudo ferramentas de compilação e bibliotecas que a sua API nunca usa. Cada deploy baixa isso, cada registry guarda isso, e cada pacote a mais é uma vulnerabilidade em potencial para os scanners de segurança apontarem.
 

@@ -22,7 +22,7 @@ Até aqui você só usou imagens dos outros (`nginx`, `node`, `postgres`). Agora
 
 O **Dockerfile** é um arquivo de texto, chamado literalmente `Dockerfile` (sem extensão), na raiz do projeto. Ele lista, em ordem, as instruções para montar a imagem: de que imagem partir, que arquivos copiar, que comandos executar e como iniciar a aplicação.
 
-O `docker build` lê o Dockerfile e executa as instruções uma a uma. Cada instrução que altera arquivos gera uma **camada** da imagem, a mesma estrutura em camadas que você viu na [primeira aula](/dev-hub/cursos/docker/basico/imagens-containers-registry/).
+O `docker build` lê o Dockerfile e executa as instruções uma a uma. Cada instrução que altera arquivos gera uma **camada** da imagem, a mesma estrutura em camadas que você viu na [primeira aula](../imagens-containers-registry/).
 
 ```bash
 docker build -t minha-api:1.0 .
@@ -280,7 +280,7 @@ Repare no `-p 127.0.0.1:8000:5000`: a porta do host não precisa ser igual à do
 Em outras stacks, a lógica se repete: Go parte de `golang`, Java de `eclipse-temurin` (com Maven ou Gradle no `RUN`), PHP de `php`, sempre com `FROM`, `WORKDIR`, `COPY`, `RUN` para as dependências e `CMD` para iniciar.
 
 <Callout tipo="atencao">
-Este Dockerfile funciona, mas tem dois problemas que você vai sentir logo. Qualquer mudança no código, até num comentário, faz o `npm install` (ou o `pip install`) rodar de novo do zero. E o `COPY . .` leva tudo o que estiver na pasta para a imagem, inclusive um `node_modules` local e um eventual `.env` com segredos. A [próxima aula](/dev-hub/cursos/docker/basico/camadas-cache-dockerignore/) resolve os dois.
+Este Dockerfile funciona, mas tem dois problemas que você vai sentir logo. Qualquer mudança no código, até num comentário, faz o `npm install` (ou o `pip install`) rodar de novo do zero. E o `COPY . .` leva tudo o que estiver na pasta para a imagem, inclusive um `node_modules` local e um eventual `.env` com segredos. A [próxima aula](../camadas-cache-dockerignore/) resolve os dois.
 </Callout>
 
 ## Resumo

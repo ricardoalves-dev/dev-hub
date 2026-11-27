@@ -67,7 +67,7 @@ Os segundos são ilustrativos; o que importa é a ordem.
 
 ### 1. O healthcheck do Postgres
 
-A imagem do Postgres traz o `pg_isready`, um utilitário feito exatamente para isso: ele tenta conectar e sai com `0` se o servidor estiver aceitando conexões. No `compose.yaml` da [aula anterior](/dev-hub/cursos/docker/medio/variaveis-de-ambiente/), adicione ao serviço `db`:
+A imagem do Postgres traz o `pg_isready`, um utilitário feito exatamente para isso: ele tenta conectar e sai com `0` se o servidor estiver aceitando conexões. No `compose.yaml` da [aula anterior](../variaveis-de-ambiente/), adicione ao serviço `db`:
 
 ```yaml
     healthcheck:

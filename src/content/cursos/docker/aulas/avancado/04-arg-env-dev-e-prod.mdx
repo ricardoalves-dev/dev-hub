@@ -21,7 +21,7 @@ services:
       - /app/node_modules
 ```
 
-Com a API em TypeScript e o Dockerfile multi-stage da [aula anterior](/dev-hub/cursos/docker/avancado/multi-stage-build/), isso não funciona mais:
+Com a API em TypeScript e o Dockerfile multi-stage da [aula anterior](../multi-stage-build/), isso não funciona mais:
 
 - não existe `server.js` para o `node --watch` rodar, só `src/server.ts`;
 - a imagem de produção não tem o `tsx` nem o TypeScript, porque o estágio `runtime` leva só as dependências de produção;
@@ -257,7 +257,7 @@ O comando sobe a stack e fica em primeiro plano, mostrando o que sincronizou ou 
 O padrão é o mesmo: `ARG PYTHON_VERSION=3.13` antes do `FROM python:${PYTHON_VERSION}-slim AS base`, um estágio `dev` que roda o servidor com reload (`uvicorn app:app --reload --host 0.0.0.0` ou `flask run --debug --host 0.0.0.0`) e um estágio final com o servidor de produção, como o Gunicorn. O `ENV` estrutural típico é o `PYTHONUNBUFFERED=1`, para os logs aparecerem na hora.
 
 <Callout tipo="nunca">
-Nunca use `ARG` ou `ENV` para senhas, tokens ou chaves, nem como valor padrão “só para o dev funcionar”. Os dois ficam gravados na imagem, como você viu na [aula de secrets](/dev-hub/cursos/docker/avancado/usuario-nao-root-e-secrets/). Valor sensível chega em runtime, por secret ou variável do Compose, e no build, por `RUN --mount=type=secret`.
+Nunca use `ARG` ou `ENV` para senhas, tokens ou chaves, nem como valor padrão “só para o dev funcionar”. Os dois ficam gravados na imagem, como você viu na [aula de secrets](../usuario-nao-root-e-secrets/). Valor sensível chega em runtime, por secret ou variável do Compose, e no build, por `RUN --mount=type=secret`.
 </Callout>
 
 ## Resumo

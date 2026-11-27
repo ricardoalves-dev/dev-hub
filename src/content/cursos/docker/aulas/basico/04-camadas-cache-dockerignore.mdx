@@ -10,7 +10,7 @@ import Quiz from "../../../../../components/Quiz.astro";
 
 ## O problema: todo rebuild começa do zero
 
-O Dockerfile da [aula anterior](/dev-hub/cursos/docker/basico/primeiro-dockerfile/) funciona, mas mude uma única linha do `server.js`, até um comentário, e rode o build de novo: o `npm install` executa outra vez, baixando e instalando todas as dependências. Com o Express são alguns segundos. Num projeto real, com centenas de pacotes, são minutos a cada alteração, no seu notebook e no CI.
+O Dockerfile da [aula anterior](../primeiro-dockerfile/) funciona, mas mude uma única linha do `server.js`, até um comentário, e rode o build de novo: o `npm install` executa outra vez, baixando e instalando todas as dependências. Com o Express são alguns segundos. Num projeto real, com centenas de pacotes, são minutos a cada alteração, no seu notebook e no CI.
 
 E tem um segundo problema, mais silencioso. O `COPY . .` copia **tudo** o que está na pasta: o `node_modules` que você instalou localmente (centenas de MB, compilado para o seu sistema operacional, não para o Linux do container), o histórico do `.git` e, pior, o `.env` com as suas credenciais. Tudo isso vai parar dentro da imagem, e qualquer pessoa que tiver acesso a ela consegue ler.
 

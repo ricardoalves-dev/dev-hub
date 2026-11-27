@@ -77,6 +77,7 @@ Regras:
 - O quiz vem depois do Resumo, sem heading `## Quiz` (o componente já tem título).
 - Comandos e arquivos devem funcionar como escritos. Nos exemplos: portas de banco em `127.0.0.1`, nunca secrets reais, `.env` fora do Git.
 - A última aula de cada nível fecha com uma retrospectiva: o que você domina agora e o que o próximo nível melhora.
+- Links internos nas aulas são relativos à URL da aula (`/cursos/<curso>/<nivel>/<slug>/`), nunca com `/dev-hub/`: `../outra-aula/` no mesmo nível, `../../medio/volumes/` em outro nível, `../../ambientacao/` ou `../../projeto/` a partir de um nível, e `../basico/<slug>/` ou `../projeto/` a partir da ambientação. O `npm run check` resolve esses links e acusa os quebrados.
 
 Importe os componentes no topo do MDX (o caminho relativo depende da profundidade; em `aulas/<nivel>/`):
 

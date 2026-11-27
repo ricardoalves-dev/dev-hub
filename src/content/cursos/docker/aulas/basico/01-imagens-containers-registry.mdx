@@ -9,7 +9,7 @@ import Quiz from "../../../../../components/Quiz.astro";
 
 ## O problema: três palavras que parecem a mesma coisa
 
-Na [ambientação](/dev-hub/cursos/docker/ambientacao/) você viu que o Docker empacota, executa e distribui aplicações. Na prática, quem está começando costuma misturar os termos: “apaguei o container e perdi a imagem?”, “por que minha alteração dentro do container sumiu?”, “de onde veio esse `nginx` que eu nunca instalei?”.
+Na [ambientação](../../ambientacao/) você viu que o Docker empacota, executa e distribui aplicações. Na prática, quem está começando costuma misturar os termos: “apaguei o container e perdi a imagem?”, “por que minha alteração dentro do container sumiu?”, “de onde veio esse `nginx` que eu nunca instalei?”.
 
 Essas dúvidas somem quando três conceitos ficam claros: **imagem**, **container** e **registry**. Todo comando que você vai usar daqui em diante age sobre um deles.
 
@@ -24,7 +24,7 @@ Uma imagem é um pacote **somente leitura** com tudo de que a aplicação precis
 - o código da aplicação;
 - metadados, como o comando padrão de inicialização, variáveis de ambiente e a porta documentada.
 
-A imagem é formada por **camadas** empilhadas, cada uma com as mudanças de um passo da construção. Elas são somente leitura e reaproveitadas entre imagens: se duas imagens partem da mesma base, a base é baixada e guardada uma vez só. Na [última aula do nível](/dev-hub/cursos/docker/basico/camadas-cache-dockerignore/) você vai tirar proveito disso para acelerar o build.
+A imagem é formada por **camadas** empilhadas, cada uma com as mudanças de um passo da construção. Elas são somente leitura e reaproveitadas entre imagens: se duas imagens partem da mesma base, a base é baixada e guardada uma vez só. Na [última aula do nível](../camadas-cache-dockerignore/) você vai tirar proveito disso para acelerar o build.
 
 Você não edita uma imagem. Para mudar algo, constrói uma **nova** imagem, normalmente com outra tag de versão.
 
@@ -98,7 +98,7 @@ E dentro de cada container:
 └───────────────────────────────┘
 ```
 
-Nesta aula as imagens vêm prontas do registry. O `docker build`, que cria imagens a partir de um `Dockerfile`, é o assunto da [terceira aula](/dev-hub/cursos/docker/basico/primeiro-dockerfile/).
+Nesta aula as imagens vêm prontas do registry. O `docker build`, que cria imagens a partir de um `Dockerfile`, é o assunto da [terceira aula](../primeiro-dockerfile/).
 
 ## Na prática: uma imagem, dois containers
 

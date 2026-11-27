@@ -18,7 +18,7 @@ O segundo é o disco. Cada `docker build` deixa camadas e cache; cada imagem rec
 
 ## O conceito: limites por container, limpeza por tipo
 
-**Limites.** O Docker usa os *cgroups* do kernel, os mesmos da [ambientação](/dev-hub/cursos/docker/ambientacao/), para impor limites a cada container:
+**Limites.** O Docker usa os *cgroups* do kernel, os mesmos da [ambientação](../../ambientacao/), para impor limites a cada container:
 
 | Recurso | O que acontece no limite | `docker run` | Compose |
 |---|---|---|---|
@@ -254,7 +254,7 @@ Estes tópicos vão além deste curso. Procure-os quando a necessidade aparecer:
 
 O projeto final junta tudo isso numa API de tarefas, na linguagem que você quiser: multi-stage build, imagem final slim ou alpine, usuário não root, `.dockerignore`, cache bem aproveitado, Compose com `.env` (ou um secret do Compose para a senha), healthcheck, `depends_on` com condição, named volume, rede customizada, o banco sem porta no host e nenhum segredo versionado. Cada item tem uma aula por trás, e a skill de avaliação do projeto acompanha o seu progresso etapa por etapa.
 
-**[Ir para o projeto final](/dev-hub/cursos/docker/projeto/)**
+**[Ir para o projeto final](../../projeto/)**
 
 <Quiz
   id="docker/avancado/recursos-e-limpeza"
