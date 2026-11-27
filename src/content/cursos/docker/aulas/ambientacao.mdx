@@ -1,0 +1,107 @@
+---
+titulo: "Por que o Docker existe"
+resumo: "O problema do “na minha máquina funciona”, o que é um container, como ele difere de uma VM e o que o Docker resolve no dia a dia."
+duracao: "15 min"
+---
+
+## O problema: “na minha máquina funciona”
+
+Você escreve uma API em Node.js 24, roda os testes e está tudo verde. Um colega clona o repositório, mas a máquina dele está no Node.js 22, e uma dependência nativa não compila. No servidor de homologação alguém instalou o Node.js 20 há dois anos e nunca mais mexeu, então a aplicação sobe mas quebra em produção de um jeito que ninguém consegue reproduzir localmente.
+
+A linguagem é só a parte mais visível. Entre duas máquinas quase sempre muda alguma coisa:
+
+- a versão do runtime (Node, Python, Java, .NET…) e do gerenciador de pacotes;
+- as bibliotecas do sistema operacional (`openssl`, `libpq`, `glibc`, fontes, `ImageMagick`);
+- a configuração, como variáveis de ambiente, locale, fuso horário e portas;
+- o próprio sistema operacional: Windows, macOS ou uma distribuição Linux qualquer.
+
+Cada diferença dessas vira horas de “funciona aqui, não funciona aí”, um README de setup que ninguém mantém atualizado e um onboarding que leva dias.
+
+## O conceito: empacotar o ambiente junto com o código
+
+A ideia do Docker é parar de depender do que está instalado na máquina. Em vez de entregar só o código e torcer para o ambiente estar certo, você entrega **o código mais tudo de que ele precisa para rodar**: runtime, bibliotecas, arquivos de configuração e o comando de inicialização.
+
+O Docker é uma plataforma de containerização e faz três coisas:
+
+1. **Empacota** a aplicação e as dependências dela em uma **imagem**, um artefato imutável e versionado.
+2. **Executa** essa imagem como um **container**, um processo isolado do resto da máquina, com seu próprio sistema de arquivos, rede e limites de recursos.
+3. **Distribui** a imagem por um **registry** (como o Docker Hub), para que outra máquina baixe exatamente o mesmo artefato.
+
+O ambiente deixa de ser um conjunto de passos manuais e vira um arquivo (o `Dockerfile`), que fica versionado no Git junto com o código, passa por code review e é reproduzível.
+
+Imagem, container e registry são o assunto da primeira aula do nível básico. Por ora basta a ideia de que a imagem é o pacote e o container é o pacote rodando.
+
+## A analogia: o container de navio
+
+Antes dos containers padronizados, carregar um navio era um trabalho artesanal. Caixas, sacos e barris iam soltos, cada tipo de carga exigia um manuseio diferente, as coisas se misturavam e quebravam, e trocar de navio ou de porto significava descarregar e reorganizar tudo.
+
+O container de transporte resolveu isso com um padrão. A carga vai para dentro de uma caixa de dimensões fixas, a caixa é lacrada, e qualquer guindaste, navio, trem ou caminhão do mundo sabe movê-la, sem precisar saber o que tem dentro.
+
+O Docker aplica a mesma ideia ao software. Seu notebook, o CI, o servidor do cliente e a nuvem não precisam saber se a aplicação é Node, Go ou Python. Eles só precisam saber rodar containers.
+
+## O diagrama: máquina virtual vs. container
+
+“Mas uma máquina virtual já não faz isso?” Em parte, sim, porque a VM também isola e empacota um ambiente. A diferença está em **onde** o isolamento acontece:
+
+```text
+        MÁQUINA VIRTUAL                         CONTAINERS
+
+┌───────────┐ ┌───────────┐            ┌───────────┐ ┌───────────┐
+│    App    │ │    App    │            │    App    │ │    App    │
+│ Bibliotec.│ │ Bibliotec.│            │ Bibliotec.│ │ Bibliotec.│  ← MBs cada
+│ SO convid.│ │ SO convid.│ ← GBs cada └───────────┘ └───────────┘
+│ (kernel)  │ │ (kernel)  │            ┌─────────────────────────┐
+└───────────┘ └───────────┘            │      Docker Engine      │
+┌─────────────────────────┐            ├─────────────────────────┤
+│       Hypervisor        │            │  Kernel do SO do host   │  ← compartilhado
+├─────────────────────────┤            ├─────────────────────────┤
+│   SO do host (ou não)   │            │        Hardware         │
+├─────────────────────────┤            └─────────────────────────┘
+│        Hardware         │
+└─────────────────────────┘
+```
+
+A VM **virtualiza o hardware**, e cada uma carrega um sistema operacional completo com kernel próprio. O container **isola processos**: todos compartilham o kernel do host, e cada um vê apenas o próprio sistema de arquivos, a própria rede e os próprios processos (por meio de *namespaces* e *cgroups* do Linux).
+
+Na prática, isso significa:
+
+| | Máquina virtual | Container |
+|---|---|---|
+| O que é isolado | Uma máquina inteira, com kernel próprio | Um processo (ou grupo de processos) |
+| Tamanho típico | Gigabytes | Megabytes a poucas centenas de MB |
+| Tempo para subir | Dezenas de segundos a minutos | Geralmente menos de um segundo |
+| Densidade | Algumas por servidor | Dezenas ou centenas por servidor |
+| Isolamento | Mais forte (kernel separado) | Mais fraco (kernel compartilhado) |
+
+Containers não substituem VMs em todos os casos. Na nuvem, é comum que eles rodem **dentro** de VMs. A vantagem do container é empacotar e subir a aplicação de forma leve e rápida, enquanto a VM continua sendo o limite de segurança mais forte.
+
+Como o container usa o kernel do host, um container Linux precisa de um kernel Linux. No macOS e no Windows, o Docker Desktop roda uma VM Linux leve por baixo dos panos, e é dentro dela que seus containers executam. Isso é transparente no dia a dia, mas explica por que alguns recursos, como o desempenho de arquivos montados do host, se comportam diferente fora do Linux.
+
+## Na prática: o que o Docker resolve
+
+| Sem Docker | Com Docker |
+|---|---|
+| “Na minha máquina funciona” | A mesma imagem roda igual no notebook, no CI e em produção |
+| Dois projetos exigem versões diferentes do Postgres ou do Node | Cada um roda no seu container, sem conflito |
+| Setup manual de ambiente, documentado em um README desatualizado | O ambiente está descrito em um `Dockerfile` versionado no Git |
+| Dev, homologação e produção divergem aos poucos | O artefato promovido entre os ambientes é a mesma imagem |
+| Onboarding de um dev novo leva dias | `git clone` seguido de `docker compose up` e a stack está rodando |
+| Testar com Redis, RabbitMQ ou Elasticsearch exige instalar e configurar cada um | Um `docker run` sobe o serviço e outro comando o remove sem deixar rastro |
+
+Um exemplo concreto: para ter um Postgres 17 rodando na sua máquina, sem instalar nada além do Docker, basta um comando.
+
+```bash
+docker run --rm -d --name pg -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:17
+```
+
+Quando terminar, `docker stop pg` para e remove o container. Se outro projeto precisar do Postgres 15, ele roda em paralelo em outra porta. Cada flag desse comando é explicada no nível básico.
+
+“Funciona igual em qualquer lugar” tem uma ressalva: a imagem precisa ter sido construída para a arquitetura do processador (`amd64` ou `arm64`, como nos Macs com Apple Silicon). As imagens oficiais publicam as duas, e o assunto volta no nível avançado.
+
+## Resumo
+
+- Ambientes divergem em runtime, bibliotecas do SO, configuração e sistema operacional, e isso gera o “na minha máquina funciona”.
+- O Docker empacota a aplicação com o ambiente dela em uma **imagem**, executa essa imagem como **container** e a distribui por um **registry**.
+- Como o container de navio, o pacote é padronizado: quem o executa não precisa saber o que tem dentro.
+- A VM virtualiza o hardware e traz um kernel próprio. O container isola processos e compartilha o kernel do host, por isso é muito mais leve e rápido.
+- O ambiente vira código (`Dockerfile`, `compose.yaml`), versionado e revisado como o resto do projeto.
