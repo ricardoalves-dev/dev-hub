@@ -47,7 +47,7 @@ As tarefas devem ser persistidas em um banco de dados relacional (**PostgreSQL**
 
 ### 2. Docker Compose
 - Orquestrar os serviços: **aplicação + banco de dados**
-- Usar **variáveis de ambiente via arquivo `.env`** (sem credenciais escritas direto no `compose.yml`)
+- Usar **variáveis de ambiente via arquivo `.env`** (sem credenciais escritas direto no `compose.yml`). A senha do banco pode ficar no `.env` ou num **secret do Compose** (arquivo montado em `/run/secrets/`, lido com `POSTGRES_PASSWORD_FILE`); as duas formas são aceitas. Se usar o secret, documente no `README.md` e no `.env.example` como criar o arquivo, e mantenha-o fora do Git (no `.gitignore`)
 - Configurar **healthcheck** no serviço do banco de dados
 - O serviço da aplicação deve aguardar o banco estar saudável antes de subir (`depends_on` com `condition`)
 - Expor apenas as portas **estritamente necessárias** ao host
