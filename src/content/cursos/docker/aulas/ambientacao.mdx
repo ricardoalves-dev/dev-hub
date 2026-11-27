@@ -113,33 +113,31 @@ Este Postgres guarda os dados dentro do próprio container. Como o container é 
 - A VM virtualiza o hardware e traz um kernel próprio. O container isola processos e compartilha o kernel do host, por isso é muito mais leve e rápido.
 - O ambiente vira código (`Dockerfile`, `compose.yaml`), versionado e revisado como o resto do projeto.
 
-## Quiz
-
 <Quiz
   id="docker/ambientacao"
   perguntas={[
     {
       enunciado: "Qual é a diferença entre uma imagem e um container?",
       alternativas: [
-        { texto: "A imagem é o modelo imutável (a “receita”); o container é uma instância em execução criada a partir dela.", correta: true, explicacao: "É isso: a mesma imagem pode gerar vários containers independentes." },
-        { texto: "São dois nomes para a mesma coisa.", explicacao: "Não. A imagem é um artefato parado; o container é o processo em execução criado a partir dela." },
-        { texto: "O container é o arquivo que se envia ao registry; a imagem é o processo em execução.", explicacao: "Está invertido: o que vai para o registry é a imagem." },
+        { texto: "O container é o pacote enviado ao registry; a imagem é o processo em execução.", explicacao: "Está invertido: o que vai para o registry é a imagem, e o container é o que roda." },
+        { texto: "A imagem é uma cópia compactada de um container que já rodou antes.", explicacao: "Não. A imagem vem primeiro: ela é construída (a partir de um Dockerfile) e só então dá origem a containers." },
+        { texto: "A imagem é o pacote imutável; o container é uma instância dela em execução.", correta: true, explicacao: "É isso: a mesma imagem pode gerar vários containers independentes." },
       ],
     },
     {
       enunciado: "Por que containers costumam ser mais leves que máquinas virtuais?",
       alternativas: [
-        { texto: "Porque compartilham o kernel do host, sem precisar de um sistema operacional completo próprio.", correta: true, explicacao: "Isolam processos em vez de virtualizar hardware, por isso são menores e sobem mais rápido." },
-        { texto: "Porque o Docker comprime a aplicação até ocupar poucos megabytes.", explicacao: "O tamanho menor vem da ausência de um SO completo, não de compressão mágica." },
-        { texto: "Porque containers não têm isolamento nenhum.", explicacao: "Têm isolamento de processos, sistema de arquivos e rede, só que mais fraco que o de uma VM." },
+        { texto: "Porque rodam sobre um hypervisor mais enxuto que o das máquinas virtuais.", explicacao: "Containers não usam hypervisor: o Docker Engine isola processos diretamente sobre o kernel do host." },
+        { texto: "Porque compartilham o kernel do host em vez de trazer um SO completo.", correta: true, explicacao: "Isolam processos em vez de virtualizar hardware, por isso são menores e sobem mais rápido." },
+        { texto: "Porque o Docker comprime a aplicação e as bibliotecas dentro da imagem.", explicacao: "O tamanho menor vem da ausência de um sistema operacional completo, não de compressão." },
       ],
     },
     {
       enunciado: "Qual destes problemas o Docker NÃO resolve diretamente?",
       alternativas: [
-        { texto: "Dois projetos que exigem versões diferentes do Postgres na mesma máquina.", explicacao: "Resolve: cada um roda no seu container, sem conflito." },
         { texto: "Bugs de lógica no código da aplicação.", correta: true, explicacao: "O Docker garante um ambiente consistente, mas um bug roda igualmente bem em qualquer lugar. Ele é infraestrutura, não mágica." },
-        { texto: "Setup de ambiente diferente em cada máquina do time.", explicacao: "Resolve: o ambiente fica descrito em um Dockerfile versionado no Git." },
+        { texto: "Dois projetos que exigem versões diferentes do Postgres.", explicacao: "Resolve: cada um roda no seu container, sem conflito." },
+        { texto: "Um setup de ambiente diferente em cada máquina do time.", explicacao: "Resolve: o ambiente fica descrito em um Dockerfile versionado no Git." },
       ],
     },
   ]}
