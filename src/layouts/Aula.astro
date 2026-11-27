@@ -1,0 +1,151 @@
+---
+// Layout de aula: sumário lateral, cabeçalho com posição no nível, conteúdo,
+// botão "Concluir aula" e navegação anterior/próxima (cruzando níveis e terminando
+// no projeto final, quando existir, ou na visão geral do curso).
+import Base from "./Base.astro";
+import Sumario from "../components/Sumario.astro";
+import { ROTULO_NIVEL, posicaoNoNivel, vizinhos, type AulaInfo, type CursoCatalogo } from "../lib/catalogo";
+import { temProjeto, urlDoProjeto } from "../lib/paginas";
+
+interface Props {
+  curso: CursoCatalogo;
+  aula: AulaInfo;
+  resumo: string;
+  duracao: string;
+}
+const { curso, aula, resumo, duracao } = Astro.props;
+
+const urlProjeto = temProjeto(curso.id) ? urlDoProjeto(curso.id) : null;
+const { anterior, proxima } = vizinhos(curso.aulas, aula.id);
+const pos = posicaoNoNivel(curso.aulas, aula.id);
+const rotuloNivel = ROTULO_NIVEL[aula.nivel];
+const indicador = pos ? `Aula ${pos.numero} de ${pos.total} · ${rotuloNivel}` : rotuloNivel;
+
+const linkAnterior = anterior
+  ? { url: anterior.url, titulo: anterior.titulo, contexto: ROTULO_NIVEL[anterior.nivel] }
+  : { url: curso.url, titulo: "Visão geral do curso", contexto: curso.titulo };
+const linkProxima = proxima
+  ? { url: proxima.url, titulo: proxima.titulo, contexto: ROTULO_NIVEL[proxima.nivel] }
+  : urlProjeto
+    ? { url: urlProjeto, titulo: "Projeto final", contexto: "Coloque tudo em prática" }
+    : { url: curso.url, titulo: "Visão geral do curso", contexto: curso.titulo };
+---
+
+<Base titulo={`${aula.titulo} · ${curso.titulo}`} descricao={resumo}>
+  <div class="aula-grid cor-curso" style={`--cor-curso: ${curso.cor}`} data-aula-atual={aula.id}>
+    <aside class="lateral">
+      <Sumario curso={curso} atual={aula.id} urlProjeto={urlProjeto} />
+    </aside>
+
+    <article class="aula">
+      <header class="cabecalho">
+        <nav class="migalhas" aria-label="Você está em">
+          <a href={curso.url}>{curso.icone} {curso.titulo}</a>
+          <span aria-hidden="true">/</span>
+          <span>{rotuloNivel}</span>
+        </nav>
+        <p class="indicador">{indicador}</p>
+        <h1>{aula.titulo}</h1>
+        <p class="resumo">{resumo}</p>
+        <p class="duracao"><span aria-hidden="true">⏱</span> Leitura de {duracao}</p>
+      </header>
+
+      <slot name="antes" />
+
+      <div class="prose conteudo">
+        <slot />
+      </div>
+
+      <section class="concluir" aria-label="Conclusão da aula">
+        <div>
+          <p class="concluir-titulo">Terminou a aula?</p>
+          <p class="concluir-texto">Marque como concluída para acompanhar seu progresso. Fica salvo só neste navegador.</p>
+          <p class="aviso" data-aviso-storage hidden role="status">
+            Não foi possível salvar: o armazenamento do navegador está bloqueado. O progresso vale só até fechar a aba.
+          </p>
+        </div>
+        <button type="button" class="botao-concluir" data-botao-concluir={aula.id} aria-pressed="false">
+          <span data-rotulo>Concluir aula</span>
+        </button>
+      </section>
+
+      <nav class="vizinhas" aria-label="Navegação entre aulas">
+        <a class="vizinha anterior" href={linkAnterior.url} rel={anterior ? "prev" : undefined}>
+          <span class="dir">← Anterior</span>
+          <span class="vtitulo">{linkAnterior.titulo}</span>
+          <span class="vctx">{linkAnterior.contexto}</span>
+        </a>
+        <a class="vizinha proxima" href={linkProxima.url} rel={proxima ? "next" : undefined}>
+          <span class="dir">Próxima →</span>
+          <span class="vtitulo">{linkProxima.titulo}</span>
+          <span class="vctx">{linkProxima.contexto}</span>
+        </a>
+      </nav>
+    </article>
+  </div>
+</Base>
+
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
+<style>
+  .aula-grid { display: grid; gap: 1.5rem; }
+  .lateral { min-width: 0; }
+  .aula { min-width: 0; max-width: var(--measure); }
+  @media (min-width: 900px) {
+    .aula-grid { grid-template-columns: 16.5rem minmax(0, 1fr); gap: 3rem; align-items: start; }
+  }
+
+  .cabecalho { margin-bottom: 2rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
+  .migalhas { display: flex; flex-wrap: wrap; gap: 0.5rem; font-size: 0.88rem; color: var(--text-muted); margin-bottom: 1rem; }
+  .migalhas a { color: var(--cor-curso-texto); text-decoration: none; font-weight: 600; }
+  .migalhas a:hover { text-decoration: underline; }
+  .indicador {
+    display: inline-block; margin: 0 0 0.9rem; padding: 0.2rem 0.7rem; border-radius: 999px;
+    font-size: 0.8rem; font-weight: 600; color: var(--cor-curso-texto);
+    background: var(--cor-curso-suave); border: 1px solid var(--cor-curso-borda);
+  }
+  h1 { margin-bottom: 0.75rem; overflow-wrap: anywhere; }
+  .resumo { margin: 0 0 0.75rem; font-size: 1.15rem; color: var(--text-muted); line-height: 1.6; }
+  .duracao { margin: 0; font-size: 0.88rem; color: var(--text-muted); }
+
+  .conteudo :global(h2:first-child) { margin-top: 0; }
+  .conteudo :global(table) {
+    display: block; overflow-x: auto; border-collapse: collapse; margin: 1.5rem 0;
+    font-size: 0.95rem; line-height: 1.5; border: 1px solid var(--border); border-radius: 12px;
+  }
+  .conteudo :global(th), .conteudo :global(td) { padding: 0.6rem 0.9rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); }
+  .conteudo :global(thead th) { background: var(--cor-curso-suave); font-weight: 700; }
+  .conteudo :global(tbody tr:last-child td) { border-bottom: 0; }
+
+  .concluir {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem 1.5rem;
+    margin: 3rem 0 1.5rem; padding: 1.25rem 1.4rem; border-radius: 16px;
+    border: 1px solid var(--cor-curso-borda); background: var(--cor-curso-suave);
+  }
+  .concluir > div { flex: 1 1 16rem; }
+  .concluir-titulo { margin: 0; font-weight: 700; font-size: 1.05rem; }
+  .concluir-texto { margin: 0.2rem 0 0; color: var(--text-muted); font-size: 0.92rem; line-height: 1.5; }
+  .aviso { margin: 0.6rem 0 0; color: var(--warn); font-size: 0.88rem; line-height: 1.5; }
+  .botao-concluir {
+    font: inherit; font-weight: 700; font-size: 0.98rem; cursor: pointer;
+    padding: 0.75rem 1.3rem; border-radius: 12px; min-height: 2.9rem;
+    border: 2px solid var(--cor-curso); background: var(--cor-curso); color: #fff;
+    transition: filter 0.15s ease, background 0.15s ease;
+  }
+  .botao-concluir:hover { filter: brightness(1.08); }
+  .botao-concluir.concluida { background: var(--surface); color: var(--ok); border-color: var(--ok); }
+
+  .vizinhas { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+  .vizinha {
+    display: grid; gap: 0.15rem; padding: 1rem 1.2rem; border-radius: 14px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none;
+    transition: border-color 0.2s ease, transform 0.2s ease;
+  }
+  .vizinha:hover { border-color: var(--cor-curso-borda); transform: translateY(-1px); }
+  .proxima { text-align: right; }
+  .dir { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cor-curso-texto); }
+  .vtitulo { font-weight: 600; line-height: 1.35; }
+  .vctx { font-size: 0.82rem; color: var(--text-muted); }
+</style>

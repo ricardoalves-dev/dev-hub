@@ -92,3 +92,37 @@ pre code { background: none; padding: 0; }
 .prose { max-width: var(--measure); }
 
 img, svg, video { max-width: 100%; height: auto; }
+
+/* Âncoras não ficam escondidas atrás do header fixo. */
+[id] { scroll-margin-top: 5.5rem; }
+
+/* Cor de destaque do curso (definida em curso.yaml e passada como --cor-curso).
+   O texto mistura a cor com --text para manter contraste AA nos dois temas. */
+.cor-curso {
+  --cor-curso-texto: color-mix(in srgb, var(--cor-curso, var(--accent)) 65%, var(--text));
+  --cor-curso-suave: color-mix(in srgb, var(--cor-curso, var(--accent)) 12%, var(--surface));
+  --cor-curso-borda: color-mix(in srgb, var(--cor-curso, var(--accent)) 35%, var(--border));
+}
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* Rótulo de status de curso preenchido por progresso-ui.ts. */
+.status-curso {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em;
+  padding: 0.15rem 0.6rem; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text-muted); background: var(--surface);
+  white-space: nowrap;
+}
+.status-curso::before { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: currentColor; opacity: 0.7; }
+.status-curso[data-estado="em-andamento"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.status-curso[data-estado="concluido"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+
+.eyebrow { color: var(--cor-curso-texto, var(--accent)); font-weight: 600; text-transform: uppercase; letter-spacing: 0.12em; font-size: 0.78rem; margin: 0 0 0.75rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

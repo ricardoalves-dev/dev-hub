@@ -1,0 +1,72 @@
+---
+import Base from "../../layouts/Base.astro";
+import BarraProgresso from "../../components/BarraProgresso.astro";
+import CardCurso from "../../components/CardCurso.astro";
+import type { CursoCatalogo, TrilhaCatalogo } from "../../lib/catalogo";
+import { catalogoOrdenado } from "../../lib/paginas";
+
+export async function getStaticPaths() {
+  const catalogo = await catalogoOrdenado();
+  return catalogo.trilhas.map((trilha) => ({
+    params: { trilha: trilha.id },
+    // catalogoOrdenado já validou que todo curso citado existe.
+    props: { trilha, cursos: trilha.cursos.map((id) => catalogo.cursos.find((c) => c.id === id)!) },
+  }));
+}
+
+interface Props {
+  trilha: TrilhaCatalogo;
+  cursos: CursoCatalogo[];
+}
+const { trilha, cursos } = Astro.props;
+const ids = cursos.flatMap((c) => c.aulas.map((a) => a.id));
+---
+
+<Base titulo={trilha.titulo} descricao={trilha.resumo}>
+  <section class="hero">
+    <p class="eyebrow">Trilha</p>
+    <h1>{trilha.titulo}</h1>
+    <p class="resumo">{trilha.resumo}</p>
+    <ul class="meta">
+      <li>{cursos.length} {cursos.length === 1 ? "curso" : "cursos"} em sequência</li>
+      <li><span class="status-curso" data-status-curso={JSON.stringify(ids)}>Não iniciado</span></li>
+    </ul>
+    <div class="hero-barra">
+      <BarraProgresso ids={ids} rotulo={`Progresso na trilha ${trilha.titulo}`} />
+    </div>
+  </section>
+
+  <section aria-labelledby="sequencia">
+    <h2 id="sequencia" class="secao-titulo">Sequência de cursos</h2>
+    <ol class="sequencia">
+      {cursos.map((curso, i) => (
+        <li class="passo cor-curso" style={`--cor-curso: ${curso.cor}`}>
+          <span class="passo-num" aria-hidden="true">{i + 1}</span>
+          <div class="passo-card">
+            <CardCurso curso={curso} />
+          </div>
+        </li>
+      ))}
+    </ol>
+  </section>
+</Base>
+
+<style>
+  .hero { padding-block: 0.5rem 2.5rem; max-width: 46rem; }
+  h1 { margin-bottom: 0.75rem; }
+  .resumo { font-size: 1.15rem; color: var(--text-muted); margin: 0 0 1rem; line-height: 1.6; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; list-style: none; margin: 0 0 1.25rem; padding: 0; color: var(--text-muted); font-size: 0.92rem; }
+  .hero-barra { max-width: 26rem; }
+  .secao-titulo { margin: 0 0 1.25rem; font-size: 1.5rem; }
+  .sequencia { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.25rem; max-width: 46rem; }
+  .passo { position: relative; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 1rem; }
+  .passo:not(:last-child)::before {
+    content: ""; position: absolute; left: 1.25rem; top: 2.75rem; bottom: -1.25rem; width: 2px;
+    background: var(--border); transform: translateX(-50%);
+  }
+  .passo-num {
+    display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 50%;
+    background: var(--cor-curso); color: #fff; font-weight: 700; position: relative;
+  }
+  .passo-card { min-width: 0; }
+</style>

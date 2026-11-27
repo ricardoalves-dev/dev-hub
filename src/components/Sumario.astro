@@ -1,0 +1,126 @@
+---
+// Sumário lateral do curso: níveis, aulas (com check de concluída) e projeto final.
+// Abaixo de 900px vira um bloco recolhível (<details>), fechado por padrão.
+import { NIVEIS, ROTULO_NIVEL, type CursoCatalogo } from "../lib/catalogo";
+import BarraProgresso from "./BarraProgresso.astro";
+
+interface Props {
+  curso: CursoCatalogo;
+  atual: string;
+  urlProjeto: string | null;
+}
+const { curso, atual, urlProjeto } = Astro.props;
+const grupos = NIVEIS.map((nivel) => ({
+  nivel,
+  aulas: curso.aulas.filter((a) => a.nivel === nivel),
+})).filter((g) => g.aulas.length > 0);
+---
+
+<nav class="sumario" aria-label={`Sumário do curso ${curso.titulo}`}>
+  <details open data-sumario>
+    <summary>
+      <span class="sum-icone" aria-hidden="true">{curso.icone}</span>
+      <span class="sum-texto">
+        <span class="sum-rotulo">Sumário do curso</span>
+        <span class="sum-curso">{curso.titulo}</span>
+      </span>
+      <svg class="chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </summary>
+    <div class="conteudo">
+      <a class="visao" href={curso.url}>← Visão geral do curso</a>
+      <BarraProgresso ids={curso.aulas.map((a) => a.id)} rotulo={`Progresso em ${curso.titulo}`} compacta />
+      {grupos.map((g) => (
+        <div class="grupo">
+          <p class="nivel">{ROTULO_NIVEL[g.nivel]}</p>
+          <ol>
+            {g.aulas.map((a) => (
+              <li>
+                <a
+                  href={a.url}
+                  data-aula-status={a.id}
+                  aria-current={a.id === atual ? "page" : undefined}
+                >
+                  <span class="marca" aria-hidden="true"></span>
+                  <span class="titulo-aula">{a.titulo}</span>
+                  <span class="sr-only estado-sr">(concluída)</span>
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+      {urlProjeto && (
+        <div class="grupo">
+          <p class="nivel">Fechamento</p>
+          <ol>
+            <li>
+              <a href={urlProjeto}>
+                <span class="marca marca-projeto" aria-hidden="true">★</span>
+                <span class="titulo-aula">Projeto final</span>
+              </a>
+            </li>
+          </ol>
+        </div>
+      )}
+    </div>
+  </details>
+</nav>
+
+<script is:inline>
+  (function () {
+    var d = document.currentScript && document.currentScript.previousElementSibling;
+    d = d && d.querySelector("[data-sumario]");
+    if (!d || !window.matchMedia) return;
+    var mq = window.matchMedia("(min-width: 900px)");
+    function aplicar() { d.open = mq.matches; }
+    aplicar();
+    if (mq.addEventListener) mq.addEventListener("change", aplicar);
+  })();
+</script>
+
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
+<style>
+  .sumario { font-size: 0.92rem; }
+  details { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+  summary {
+    display: flex; align-items: center; gap: 0.75rem; padding: 0.8rem 1rem;
+    cursor: pointer; list-style: none; border-radius: 16px;
+  }
+  summary::-webkit-details-marker { display: none; }
+  .sum-icone { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 10px; background: var(--cor-curso-suave); font-size: 1.15rem; flex: none; }
+  .sum-texto { display: grid; line-height: 1.25; flex: 1; min-width: 0; }
+  .sum-rotulo { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-muted); font-weight: 600; }
+  .sum-curso { font-weight: 700; }
+  .chevron { transition: transform 0.2s ease; color: var(--text-muted); flex: none; }
+  details[open] .chevron { transform: rotate(180deg); }
+  .conteudo { padding: 0 1rem 1rem; display: grid; gap: 0.9rem; }
+  .visao { font-weight: 600; font-size: 0.88rem; color: var(--cor-curso-texto); text-decoration: none; }
+  .visao:hover { text-decoration: underline; }
+  .nivel { margin: 0 0 0.3rem; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 700; color: var(--text-muted); }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.1rem; }
+  ol a {
+    display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.4rem 0.5rem; border-radius: 8px;
+    color: var(--text); text-decoration: none; line-height: 1.4;
+  }
+  ol a:hover { background: var(--cor-curso-suave); }
+  ol a[aria-current="page"] { background: var(--cor-curso-suave); font-weight: 600; box-shadow: inset 3px 0 0 var(--cor-curso); }
+  .marca {
+    flex: none; width: 1.05rem; height: 1.05rem; margin-top: 0.12rem; border-radius: 50%;
+    border: 2px solid var(--border); display: grid; place-items: center; font-size: 0.65rem; line-height: 1;
+  }
+  [aria-current="page"] .marca { border-color: var(--cor-curso); }
+  .concluida .marca { background: var(--ok); border-color: var(--ok); }
+  .concluida .marca::after { content: "✓"; color: var(--bg); font-weight: 800; }
+  .estado-sr { display: none; }
+  .concluida .estado-sr { display: inline; }
+  .marca-projeto { border-color: var(--cor-curso); color: var(--cor-curso-texto); }
+
+  @media (min-width: 900px) {
+    .sumario { position: sticky; top: 5.5rem; max-height: calc(100vh - 7rem); overflow-y: auto; border-radius: 16px; }
+    summary { cursor: default; pointer-events: none; }
+    .chevron { display: none; }
+  }
+</style>

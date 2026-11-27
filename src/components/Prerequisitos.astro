@@ -1,0 +1,72 @@
+---
+// Pré-requisitos do curso: cursos do Dev Hub (com link e selo "Concluído") e
+// conhecimentos externos em texto. São informativos, nunca bloqueiam o estudante.
+import type { CursoCatalogo } from "../lib/catalogo";
+
+interface Props {
+  prerequisitos: CursoCatalogo["prerequisitos"];
+  cursos: CursoCatalogo[];
+}
+const { prerequisitos, cursos } = Astro.props;
+
+const cursosReq = prerequisitos.cursos.map((id) => {
+  const c = cursos.find((x) => x.id === id);
+  if (!c) throw new Error(`Pré-requisito aponta para o curso "${id}", que não existe.`);
+  return c;
+});
+const vazio = cursosReq.length === 0 && prerequisitos.conhecimentos.length === 0;
+---
+
+<section class="prereq" aria-labelledby="prereq-titulo">
+  <h2 id="prereq-titulo">Antes de começar</h2>
+  {vazio ? (
+    <p class="nota">Este curso não tem pré-requisitos. Pode começar direto.</p>
+  ) : (
+    <>
+      {cursosReq.length > 0 && (
+        <div class="grupo">
+          <h3>Cursos do Dev Hub</h3>
+          <ul class="lista">
+            {cursosReq.map((c) => (
+              <li class="cor-curso" style={`--cor-curso: ${c.cor}`}>
+                <span class="icone" aria-hidden="true">{c.icone}</span>
+                <a href={c.url}>{c.titulo}</a>
+                <span class="status-curso so-concluido" data-status-curso={JSON.stringify(c.aulas.map((a) => a.id))}>Não iniciado</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {prerequisitos.conhecimentos.length > 0 && (
+        <div class="grupo">
+          <h3>Conhecimentos</h3>
+          <ul class="lista">
+            {prerequisitos.conhecimentos.map((k) => (
+              <li><span class="check" aria-hidden="true">✓</span>{k}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p class="nota">São recomendações: você pode começar mesmo sem dominar tudo e voltar aqui quando precisar.</p>
+    </>
+  )}
+</section>
+
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
+<style>
+  .prereq { padding: 1.25rem 1.4rem; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+  h2 { margin: 0 0 0.75rem; font-size: 1.15rem; }
+  h3 { margin: 1rem 0 0.4rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-muted); }
+  .grupo:first-of-type h3 { margin-top: 0; }
+  .lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+  .lista li { display: flex; align-items: baseline; gap: 0.6rem; line-height: 1.5; font-size: 0.95rem; }
+  .check { flex: none; color: var(--ok); font-weight: 700; }
+  .icone { flex: none; }
+  /* Só mostra o selo quando o curso pré-requisito já foi concluído. */
+  .so-concluido:not([data-estado="concluido"]) { display: none; }
+  .nota { margin: 1rem 0 0; font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; }
+  h2 + .nota { margin-top: 0; }
+</style>

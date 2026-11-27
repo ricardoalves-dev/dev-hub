@@ -1,0 +1,65 @@
+---
+import type { CursoCatalogo } from "../lib/catalogo";
+import BarraProgresso from "./BarraProgresso.astro";
+
+interface Props {
+  curso: CursoCatalogo;
+  /** Nível de título do nome do curso, para manter a hierarquia da página. */
+  nivelTitulo?: 2 | 3;
+}
+const { curso, nivelTitulo = 3 } = Astro.props;
+const ids = curso.aulas.map((a) => a.id);
+const Titulo = `h${nivelTitulo}`;
+---
+
+<article class="card-curso cor-curso" style={`--cor-curso: ${curso.cor}`}>
+  <div class="topo">
+    <span class="icone" aria-hidden="true">{curso.icone}</span>
+    <span class="status-curso" data-status-curso={JSON.stringify(ids)}>Não iniciado</span>
+  </div>
+  <Titulo class="titulo">
+    <a href={curso.url} class="link-card">{curso.titulo}</a>
+  </Titulo>
+  <p class="resumo">{curso.resumo}</p>
+  <ul class="meta" aria-label="Detalhes do curso">
+    <li><span aria-hidden="true">⏱</span> {curso.esforco}</li>
+    <li><span aria-hidden="true">📚</span> {ids.length} {ids.length === 1 ? "aula" : "aulas"}</li>
+  </ul>
+  <BarraProgresso ids={ids} rotulo={`Progresso em ${curso.titulo}`} compacta />
+</article>
+
+<script>
+  import "../scripts/progresso-ui";
+</script>
+
+<style>
+  .card-curso {
+    position: relative; display: flex; flex-direction: column; gap: 0.75rem;
+    padding: 1.4rem; border-radius: 18px; border: 1px solid var(--border);
+    background:
+      linear-gradient(180deg, var(--cor-curso-suave), var(--surface) 55%);
+    transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    min-width: 0;
+  }
+  .card-curso::before {
+    content: ""; position: absolute; inset: 0 0 auto; height: 4px; border-radius: 18px 18px 0 0;
+    background: var(--cor-curso);
+  }
+  .card-curso:hover, .card-curso:focus-within {
+    border-color: var(--cor-curso-borda); transform: translateY(-2px);
+    box-shadow: 0 12px 30px -18px color-mix(in srgb, var(--cor-curso) 60%, transparent);
+  }
+  .topo { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .icone {
+    display: grid; place-items: center; width: 3rem; height: 3rem; font-size: 1.6rem;
+    border-radius: 14px; background: var(--surface); border: 1px solid var(--cor-curso-borda);
+  }
+  .titulo { margin: 0.25rem 0 0; font-size: 1.3rem; }
+  .link-card { color: var(--text); text-decoration: none; }
+  /* O card inteiro é clicável, mas só o título é o link (bom para leitores de tela). */
+  .link-card::after { content: ""; position: absolute; inset: 0; border-radius: 18px; }
+  .link-card:focus-visible { outline: none; }
+  .card-curso:has(.link-card:focus-visible) { outline: 3px solid var(--accent); outline-offset: 3px; }
+  .resumo { margin: 0; color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; flex: 1; }
+  .meta { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin: 0; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text-muted); }
+</style>

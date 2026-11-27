@@ -1,0 +1,35 @@
+---
+// Card em destaque com o link da documentação oficial do curso (curso.yaml → docOficial).
+interface Props {
+  doc: { titulo: string; url: string };
+}
+const { doc } = Astro.props;
+const dominio = new URL(doc.url).hostname.replace(/^www\./, "");
+---
+
+<aside class="doc-oficial" aria-label="Documentação oficial">
+  <span class="selo" aria-hidden="true">📖</span>
+  <div class="texto">
+    <p class="rotulo">Documentação oficial</p>
+    <a href={doc.url} target="_blank" rel="noopener noreferrer" class="link">
+      {doc.titulo}<span class="sr-only"> (abre em nova aba)</span>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+    </a>
+    <p class="dominio">{dominio} · a fonte de verdade para consultar durante e depois do curso</p>
+  </div>
+</aside>
+
+<style>
+  .doc-oficial {
+    display: flex; gap: 1rem; align-items: flex-start;
+    padding: 1.1rem 1.25rem; border-radius: 16px;
+    border: 1px solid var(--cor-curso-borda, var(--border));
+    background: var(--cor-curso-suave, var(--surface));
+  }
+  .selo { display: grid; place-items: center; flex: none; width: 2.6rem; height: 2.6rem; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); font-size: 1.3rem; }
+  .texto { min-width: 0; }
+  .rotulo { margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--cor-curso-texto, var(--accent)); }
+  .link { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 1.05rem; color: var(--text); overflow-wrap: anywhere; }
+  .link:hover { color: var(--cor-curso-texto, var(--accent)); }
+  .dominio { margin: 0.15rem 0 0; font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; }
+</style>

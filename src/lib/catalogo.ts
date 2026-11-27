@@ -87,6 +87,27 @@ export function ordenarAulas(aulas: AulaInfo[]): AulaInfo[] {
   );
 }
 
+/** Aula anterior e próxima na lista ordenada do curso (cruzando níveis). */
+export function vizinhos(
+  aulas: AulaInfo[],
+  id: string,
+): { anterior: AulaInfo | null; proxima: AulaInfo | null } {
+  const i = aulas.findIndex((a) => a.id === id);
+  if (i === -1) return { anterior: null, proxima: null };
+  return { anterior: aulas[i - 1] ?? null, proxima: aulas[i + 1] ?? null };
+}
+
+/** Posição da aula dentro do próprio nível, para o indicador "Aula N de M · Nível". */
+export function posicaoNoNivel(
+  aulas: AulaInfo[],
+  id: string,
+): { numero: number; total: number; nivel: Nivel } | null {
+  const aula = aulas.find((a) => a.id === id);
+  if (!aula) return null;
+  const doNivel = aulas.filter((a) => a.nivel === aula.nivel);
+  return { numero: doNivel.indexOf(aula) + 1, total: doNivel.length, nivel: aula.nivel };
+}
+
 // ---------------------------------------------------------------------------
 // Wrapper sobre astro:content (coberto pelo build, sem teste unitário).
 

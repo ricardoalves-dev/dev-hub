@@ -5,6 +5,8 @@ import {
   idDaAula,
   infoDoCaminho,
   ordenarAulas,
+  posicaoNoNivel,
+  vizinhos,
   url,
   urlDaAula,
   type AulaInfo,
@@ -128,5 +130,31 @@ describe("ordenarAulas", () => {
       "docker/avancado/multi-stage-build",
     ]);
     expect(entrada).toEqual(copia);
+  });
+});
+
+describe("vizinhos e posicaoNoNivel", () => {
+  const aula = (nivel: AulaInfo["nivel"], slug: string, ordem: number): AulaInfo => {
+    const id = idDaAula({ curso: "docker", nivel, slug });
+    return { id, curso: "docker", nivel, slug, ordem, titulo: id, url: `/x/${id}/` };
+  };
+  const aulas = [
+    aula("ambientacao", "", 0),
+    aula("basico", "a", 1),
+    aula("basico", "b", 2),
+    aula("medio", "c", 1),
+  ];
+
+  it("cruza níveis e devolve null nas pontas", () => {
+    expect(vizinhos(aulas, "docker/ambientacao")).toEqual({ anterior: null, proxima: aulas[1] });
+    expect(vizinhos(aulas, "docker/basico/b")).toEqual({ anterior: aulas[1], proxima: aulas[3] });
+    expect(vizinhos(aulas, "docker/medio/c")).toEqual({ anterior: aulas[2], proxima: null });
+    expect(vizinhos(aulas, "docker/nao-existe")).toEqual({ anterior: null, proxima: null });
+  });
+
+  it("numera a aula dentro do próprio nível", () => {
+    expect(posicaoNoNivel(aulas, "docker/basico/b")).toEqual({ numero: 2, total: 2, nivel: "basico" });
+    expect(posicaoNoNivel(aulas, "docker/medio/c")).toEqual({ numero: 1, total: 1, nivel: "medio" });
+    expect(posicaoNoNivel(aulas, "docker/nao-existe")).toBeNull();
   });
 });

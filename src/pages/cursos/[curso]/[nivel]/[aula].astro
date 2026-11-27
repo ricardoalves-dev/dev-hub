@@ -1,0 +1,35 @@
+---
+import { getCollection, render, type CollectionEntry } from "astro:content";
+import AulaLayout from "../../../../layouts/Aula.astro";
+import { idDaAula, infoDoCaminho, type CursoCatalogo } from "../../../../lib/catalogo";
+import { catalogoOrdenado } from "../../../../lib/paginas";
+
+export async function getStaticPaths() {
+  const catalogo = await catalogoOrdenado();
+  const entradas = await getCollection("aulas");
+  return entradas
+    .filter((e) => infoDoCaminho(e.id).nivel !== "ambientacao")
+    .map((entrada) => {
+      const info = infoDoCaminho(entrada.id);
+      const curso = catalogo.cursos.find((c) => c.id === info.curso);
+      if (!curso) throw new Error(`Aula sem curso.yaml: "${entrada.id}"`);
+      return {
+        params: { curso: curso.id, nivel: info.nivel, aula: info.slug },
+        props: { curso, entrada },
+      };
+    });
+}
+
+interface Props {
+  curso: CursoCatalogo;
+  entrada: CollectionEntry<"aulas">;
+}
+const { curso, entrada } = Astro.props;
+const id = idDaAula(infoDoCaminho(entrada.id));
+const aula = curso.aulas.find((a) => a.id === id)!;
+const { Content } = await render(entrada);
+---
+
+<AulaLayout curso={curso} aula={aula} resumo={entrada.data.resumo} duracao={entrada.data.duracao}>
+  <Content />
+</AulaLayout>

@@ -1,0 +1,42 @@
+---
+import { getCollection, render, type CollectionEntry } from "astro:content";
+import AulaLayout from "../../../layouts/Aula.astro";
+import DocOficial from "../../../components/DocOficial.astro";
+import { idDaAula, infoDoCaminho, type CursoCatalogo } from "../../../lib/catalogo";
+import { catalogoOrdenado } from "../../../lib/paginas";
+
+export async function getStaticPaths() {
+  const catalogo = await catalogoOrdenado();
+  const entradas = await getCollection("aulas");
+  return entradas
+    .filter((e) => infoDoCaminho(e.id).nivel === "ambientacao")
+    .map((entrada) => {
+      const info = infoDoCaminho(entrada.id);
+      const curso = catalogo.cursos.find((c) => c.id === info.curso);
+      if (!curso) throw new Error(`Ambientação sem curso.yaml: "${entrada.id}"`);
+      return { params: { curso: curso.id }, props: { curso, entrada } };
+    });
+}
+
+interface Props {
+  curso: CursoCatalogo;
+  entrada: CollectionEntry<"aulas">;
+}
+const { curso, entrada } = Astro.props;
+const id = idDaAula(infoDoCaminho(entrada.id));
+const aula = curso.aulas.find((a) => a.id === id)!;
+const { Content } = await render(entrada);
+---
+
+<AulaLayout curso={curso} aula={aula} resumo={entrada.data.resumo} duracao={entrada.data.duracao}>
+  {curso.docOficial && (
+    <div slot="antes" class="doc-topo">
+      <DocOficial doc={curso.docOficial} />
+    </div>
+  )}
+  <Content />
+</AulaLayout>
+
+<style>
+  .doc-topo { margin: 0 0 2rem; }
+</style>

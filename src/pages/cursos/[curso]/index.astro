@@ -1,0 +1,193 @@
+---
+import Base from "../../../layouts/Base.astro";
+import BarraProgresso from "../../../components/BarraProgresso.astro";
+import Prerequisitos from "../../../components/Prerequisitos.astro";
+import DocOficial from "../../../components/DocOficial.astro";
+import { NIVEIS, ROTULO_NIVEL, type CursoCatalogo } from "../../../lib/catalogo";
+import { catalogoOrdenado, detalhesDasAulas, temProjeto, urlDoProjeto } from "../../../lib/paginas";
+
+export async function getStaticPaths() {
+  const catalogo = await catalogoOrdenado();
+  return catalogo.cursos.map((curso) => ({ params: { curso: curso.id }, props: { curso, todos: catalogo.cursos } }));
+}
+
+interface Props {
+  curso: CursoCatalogo;
+  todos: CursoCatalogo[];
+}
+const { curso, todos } = Astro.props;
+const detalhes = await detalhesDasAulas();
+const ids = curso.aulas.map((a) => a.id);
+const primeira = curso.aulas[0];
+const urlProjeto = temProjeto(curso.id) ? urlDoProjeto(curso.id) : null;
+
+const DESCRICAO_NIVEL: Record<string, string> = {
+  ambientacao: "O contexto: que problema este assunto resolve.",
+  basico: "Os fundamentos para usar no dia a dia.",
+  medio: "Juntando as peças em projetos de verdade.",
+  avancado: "Boas práticas para produção.",
+};
+const niveis = NIVEIS.map((nivel) => ({ nivel, aulas: curso.aulas.filter((a) => a.nivel === nivel) })).filter(
+  (n) => n.aulas.length > 0,
+);
+---
+
+<Base titulo={curso.titulo} descricao={curso.resumo}>
+  <div class="cor-curso pagina" style={`--cor-curso: ${curso.cor}`}>
+    <section class="hero">
+      <div class="hero-icone" aria-hidden="true">{curso.icone}</div>
+      <div class="hero-texto">
+        <p class="eyebrow">Curso</p>
+        <h1>{curso.titulo}</h1>
+        <p class="resumo">{curso.resumo}</p>
+        <ul class="meta" aria-label="Detalhes do curso">
+          <li><span aria-hidden="true">⏱</span> {curso.esforco}</li>
+          <li><span aria-hidden="true">📚</span> {ids.length} {ids.length === 1 ? "aula" : "aulas"}</li>
+          <li><span class="status-curso" data-status-curso={JSON.stringify(ids)}>Não iniciado</span></li>
+        </ul>
+        <div class="hero-acoes">
+          {primeira && <a class="cta" href={primeira.url}>{primeira.nivel === "ambientacao" ? "Começar pela ambientação" : "Começar o curso"}</a>}
+          <div class="hero-barra">
+            <BarraProgresso ids={ids} rotulo={`Progresso no curso ${curso.titulo}`} />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="antes">
+      <Prerequisitos prerequisitos={curso.prerequisitos} cursos={todos} />
+      {curso.docOficial && <DocOficial doc={curso.docOficial} />}
+    </div>
+
+    <section aria-labelledby="conteudo-titulo">
+      <h2 id="conteudo-titulo" class="secao-titulo">Conteúdo do curso</h2>
+      <div class="niveis">
+        {niveis.map(({ nivel, aulas }) => (
+          <section class="nivel" aria-labelledby={`nivel-${nivel}`}>
+            <header class="nivel-cabecalho">
+              <div>
+                <h3 id={`nivel-${nivel}`}>{ROTULO_NIVEL[nivel]}</h3>
+                <p>{DESCRICAO_NIVEL[nivel]}</p>
+              </div>
+              <div class="nivel-barra">
+                <BarraProgresso ids={aulas.map((a) => a.id)} rotulo={`Progresso no nível ${ROTULO_NIVEL[nivel]}`} compacta />
+              </div>
+            </header>
+            <ol class="aulas">
+              {aulas.map((a, i) => {
+                const d = detalhes.get(a.id);
+                return (
+                  <li>
+                    <a class="aula" href={a.url} data-aula-status={a.id}>
+                      <span class="num" aria-hidden="true"><span class="n">{i + 1}</span></span>
+                      <span class="aula-texto">
+                        <span class="aula-titulo">{a.titulo}</span>
+                        {d && <span class="aula-resumo">{d.resumo}</span>}
+                      </span>
+                      <span class="aula-lado">
+                        {d && <span class="aula-duracao">{d.duracao}</span>}
+                        <span class="selo-ok">Concluída</span>
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        ))}
+      </div>
+    </section>
+
+    {urlProjeto && (
+      <section class="projeto" aria-labelledby="projeto-titulo">
+        <span class="projeto-icone" aria-hidden="true">🏁</span>
+        <div>
+          <p class="eyebrow">Fechamento</p>
+          <h2 id="projeto-titulo">Projeto final</h2>
+          <p>Aplique tudo o que aprendeu em um projeto completo, avaliado etapa por etapa com uma skill do Claude Code.</p>
+        </div>
+        <a class="cta" href={urlProjeto}>Ver o projeto</a>
+      </section>
+    )}
+  </div>
+</Base>
+
+<script>
+  import "../../../scripts/progresso-ui";
+</script>
+
+<style>
+  .pagina { display: grid; gap: 2.5rem; }
+  .hero {
+    display: grid; gap: 1.5rem; padding: clamp(1.5rem, 4vw, 2.5rem); border-radius: 24px;
+    border: 1px solid var(--cor-curso-borda);
+    background:
+      radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--cor-curso) 22%, transparent), transparent 55%),
+      var(--cor-curso-suave);
+  }
+  @media (min-width: 720px) { .hero { grid-template-columns: auto 1fr; align-items: start; gap: 2rem; } }
+  .hero-icone {
+    display: grid; place-items: center; width: 4.5rem; height: 4.5rem; font-size: 2.5rem;
+    border-radius: 20px; background: var(--surface); border: 1px solid var(--cor-curso-borda);
+    box-shadow: 0 10px 30px -15px var(--cor-curso);
+  }
+  .hero-texto { min-width: 0; }
+  h1 { margin-bottom: 0.75rem; }
+  .resumo { margin: 0 0 1rem; font-size: 1.15rem; color: var(--text-muted); max-width: 60ch; line-height: 1.6; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; list-style: none; margin: 0 0 1.5rem; padding: 0; font-size: 0.92rem; color: var(--text-muted); }
+  .hero-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; }
+  .hero-barra { flex: 1 1 14rem; max-width: 24rem; }
+  .cta {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 2.9rem;
+    padding: 0.7rem 1.3rem; border-radius: 12px; font-weight: 700; text-decoration: none;
+    background: var(--cor-curso); color: #fff; transition: filter 0.15s ease;
+  }
+  .cta:hover { filter: brightness(1.08); }
+
+  .antes { display: grid; gap: 1rem; align-items: start; }
+  @media (min-width: 820px) { .antes { grid-template-columns: 1.3fr 1fr; } }
+
+  .secao-titulo { margin: 0 0 1rem; font-size: 1.5rem; }
+  .niveis { display: grid; gap: 1.25rem; }
+  .nivel { border: 1px solid var(--border); border-radius: 18px; background: var(--surface); overflow: hidden; }
+  .nivel-cabecalho {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem 2rem;
+    padding: 1.1rem 1.3rem; border-bottom: 1px solid var(--border);
+  }
+  .nivel-cabecalho h3 { margin: 0; font-size: 1.15rem; }
+  .nivel-cabecalho p { margin: 0.15rem 0 0; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; }
+  .nivel-barra { flex: 0 1 14rem; min-width: 10rem; }
+  .aulas { list-style: none; margin: 0; padding: 0.4rem; }
+  .aula {
+    display: flex; align-items: flex-start; gap: 0.9rem; padding: 0.8rem 0.9rem; border-radius: 12px;
+    color: var(--text); text-decoration: none;
+  }
+  .aula:hover { background: var(--cor-curso-suave); }
+  .num {
+    flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%;
+    border: 2px solid var(--cor-curso-borda); font-size: 0.85rem; font-weight: 700; color: var(--cor-curso-texto);
+  }
+  .concluida .num { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+  .concluida .num .n { display: none; }
+  .concluida .num::after { content: "✓"; font-weight: 800; }
+  .aula-texto { display: grid; gap: 0.15rem; flex: 1; min-width: 0; }
+  .aula-titulo { font-weight: 600; line-height: 1.4; }
+  .aula-resumo { color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; }
+  .aula-lado { display: grid; justify-items: end; gap: 0.3rem; flex: none; }
+  .aula-duracao { font-size: 0.82rem; color: var(--text-muted); white-space: nowrap; }
+  .selo-ok { display: none; font-size: 0.75rem; font-weight: 700; color: var(--ok); }
+  .concluida .selo-ok { display: inline; }
+  @media (max-width: 520px) {
+    .aula { flex-wrap: wrap; }
+    .aula-lado { justify-items: start; grid-auto-flow: column; margin-left: 2.9rem; }
+  }
+
+  .projeto {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; padding: 1.5rem;
+    border-radius: 18px; border: 1px dashed var(--cor-curso-borda); background: var(--surface);
+  }
+  .projeto > div { flex: 1 1 18rem; }
+  .projeto h2 { margin: 0 0 0.3rem; font-size: 1.3rem; }
+  .projeto p:not(.eyebrow) { margin: 0; color: var(--text-muted); }
+  .projeto-icone { font-size: 2.2rem; }
+</style>
