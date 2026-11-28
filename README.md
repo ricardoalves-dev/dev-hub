@@ -1,151 +1,81 @@
 # Dev Hub
 
-Cursos completos de programação em pt-BR, para quem já programa: aulas objetivas, quizzes, projeto final por curso e trilhas de estudo. Site estático feito com [Astro 5](https://astro.build/) e publicado em **https://ricardoalves-dev.github.io/dev-hub/**.
+**Cursos completos de programação, em português, para quem já programa.**
 
-O primeiro curso é **Docker** (ambientação + níveis básico, médio e avançado). O progresso do aluno fica no `localStorage` do navegador (chave `devhub:progress:v1`) e pode ser exportado e importado em `/progresso`.
+Cada curso vai do básico ao avançado, explica por que cada prática existe e termina com um projeto real, avaliado por uma skill do Claude Code.
 
-## Como rodar
+👉 **Acesse: https://ricardoalves-dev.github.io/dev-hub/**
 
-Requer Node 22 ou mais recente (o CI usa Node 22).
+---
+
+## Por que o Dev Hub
+
+Tutorial é o que não falta na internet. Difícil é encontrar um caminho completo, que mostre **por que** as coisas são feitas assim e o que muda quando a prática evolui. O Dev Hub organiza esse caminho:
+
+- **Começa pelo porquê.** Todo curso abre com uma ambientação: que problema a tecnologia resolve, por que ela existe e onde fica a documentação oficial.
+- **Progressão explicada.** Os cursos têm três níveis: básico, médio e avançado. Quando uma aula substitui algo que você aprendeu antes, ela mostra o que era feito, o que passa a ser feito e o ganho concreto da troca.
+- **Feito para devs.** O básico não perde tempo explicando o que é terminal ou variável. Cada curso lista o que você precisa saber antes de começar, com link quando o pré-requisito é outro curso do Dev Hub.
+- **Prática de verdade.** As aulas trazem exemplos que funcionam como estão escritos e terminam com um quiz que explica cada alternativa, a certa e as erradas.
+- **Projeto final avaliado.** O projeto tem escopo fechado num README e um roadmap em etapas. Uma skill do Claude Code audita o seu código contra esses critérios e diz o que falta, sem escrever o código por você.
+- **Você não se perde.** O site marca as aulas concluídas, mostra o progresso por curso e por trilha e sabe onde você parou. Tudo fica no seu navegador, sem cadastro, e você pode exportar e importar o progresso para trocar de máquina.
+
+## Cursos
+
+| Curso | Nível | Esforço | Projeto final |
+|---|---|---|---|
+| 🐳 [Docker](https://ricardoalves-dev.github.io/dev-hub/cursos/docker/) | básico → avançado | ≈ 15 h | API REST de tarefas containerizada, na linguagem que você quiser |
+
+Outros cursos virão aos poucos.
+
+### Trilhas
+
+- **Backend & DevOps:** do container ao deploy, as ferramentas para empacotar, rodar e entregar serviços de backend com confiança. Hoje ela tem o curso de Docker.
+
+## Como é um curso: Docker
+
+**Pré-requisitos:** usar o terminal no dia a dia, Git básico, noções de HTTP e APIs REST e saber criar uma API REST simples em alguma linguagem.
+
+| Ambientação | Básico | Médio | Avançado |
+|---|---|---|---|
+| Por que o Docker existe | Imagens, containers e registry | Volumes | Imagens enxutas e tags fixas |
+| | Primeiros comandos | Networks | Usuário não root e secrets |
+| | Seu primeiro Dockerfile | Docker Compose | Multi-stage build |
+| | Camadas, cache e `.dockerignore` | Variáveis de ambiente e `.env` | `ARG`, `ENV` e um Dockerfile para dev e prod |
+| | | Healthcheck e `depends_on` | Limites de recursos e limpeza do ambiente |
+
+**Projeto final:** você monta uma API de tarefas com PostgreSQL e Docker Compose, em 9 etapas. Ela vai do Dockerfile a secrets, volumes, redes e healthchecks. A linguagem é livre, porque o que está em avaliação é o Docker, não a API.
+
+## Como funciona o projeto final
+
+1. Na página do projeto, baixe o `.zip`. Ele traz o `README.md` com o escopo, um `CLAUDE.md` e a skill `avaliar-projeto`.
+2. Descompacte numa pasta nova, inicie um repositório Git e desenvolva etapa por etapa, com commits pequenos.
+3. Ao terminar cada etapa, abra o [Claude Code](https://claude.com/claude-code) na pasta e rode:
+
+   ```text
+   /avaliar-projeto            # audita a primeira etapa pendente e marca o checklist se tudo estiver certo
+   /avaliar-projeto completo   # relatório de todas as etapas, sem alterar nenhum arquivo
+   ```
+
+A skill lê os critérios do README, identifica a stack que você escolheu e procura evidências nos arquivos e nos commits. Cada item recebe um de quatro status: atendido, parcial, não atendido ou não validado. Para os itens que faltam, ela aponta os próximos passos. Ela nunca implementa nada no seu lugar.
+
+## Seu progresso
+
+O progresso fica no `localStorage` do seu navegador. Não há conta, servidor nem rastreamento.
+
+- A página inicial mostra um atalho para continuar da última aula que você abriu.
+- Cada curso e cada trilha mostram a sua barra de progresso, e as aulas concluídas ficam marcadas.
+- Na página **Meu progresso** você vê o que concluiu em cada curso e a nota média dos quizzes, e exporta o progresso em JSON para importar em outro navegador ou máquina.
+
+Limpar os dados do navegador apaga o progresso, então exporte de vez em quando.
+
+## Sobre o conteúdo
+
+Os cursos são escritos com o Claude. Os comandos das aulas de Docker foram executados no Docker Engine 28 para conferir que funcionam como descritos. Achou um erro ou tem uma sugestão? Abra uma [issue](https://github.com/ricardoalves-dev/dev-hub/issues).
+
+## Para quem quer contribuir
+
+O site é estático, feito com [Astro](https://astro.build/), e é publicado no GitHub Pages a cada push na `main`. O [CONTRIBUTING.md](CONTRIBUTING.md) explica como rodar o site localmente, a estrutura do repositório e o passo a passo para adicionar um curso, com o formato das aulas, os quizzes e o projeto final.
 
 ```bash
-npm ci          # instala as dependências
-npm run dev     # servidor de desenvolvimento
-npm test        # testes (vitest)
-npm run check   # build + verificação de links quebrados no dist/
+npm ci && npm run dev
 ```
-
-Outros scripts: `npm run build` (gera `dist/`) e `npm run preview`. O deploy roda no GitHub Actions (`.github/workflows/deploy.yml`) a cada push em `main`: `npm ci`, `npm test`, `npm run check` e publicação no GitHub Pages.
-
-## Estrutura do repositório
-
-```text
-src/
-  content.config.ts        # schemas das collections: cursos, aulas, trilhas, projetos
-  content/
-    cursos/<curso>/
-      curso.yaml           # metadados do curso
-      aulas/
-        ambientacao.mdx    # aula de ambientação (sem nível/ordem)
-        <nivel>/NN-slug.mdx
-    trilhas/<trilha>.yaml  # trilhas de estudo
-  components/              # Quiz, Evolucao, Callout, ...
-  lib/                     # catálogo, quiz, zip do projeto (com testes em tests/)
-  pages/                   # rotas, /progresso e downloads/<curso>-projeto-final.zip
-projetos/<curso>/          # projeto final do curso (vira página e .zip)
-scripts/check-links.mjs    # falha se algum href/src interno do build não resolver
-docs/referencias/          # material de origem, só local (ignorado pelo Git)
-```
-
-## Como adicionar um curso
-
-### 1. Pasta e `curso.yaml`
-
-Crie `src/content/cursos/<curso>/curso.yaml`. O nome da pasta é o id do curso. Todos os campos abaixo são obrigatórios, exceto `docOficial`:
-
-```yaml
-titulo: "Docker"
-icone: "🐳"
-cor: "#1D63ED"            # hex #RRGGBB
-resumo: "..."
-esforco: "≈ 15 h"
-docOficial:               # opcional
-  titulo: "Documentação oficial do Docker"
-  url: "https://docs.docker.com/"
-prerequisitos:
-  cursos: []              # ids de outros cursos
-  conhecimentos:
-    - "Git básico"
-```
-
-### 2. Aulas e IDs
-
-- `src/content/cursos/<curso>/aulas/ambientacao.mdx`: aula inicial (opcional).
-- `src/content/cursos/<curso>/aulas/<nivel>/NN-slug.mdx`, com `<nivel>` em `basico`, `medio` ou `avancado` e `NN` o número de ordem (`01`, `02`, ...).
-- O ID da aula é `<curso>/<nivel>/<slug>` (ex.: `docker/medio/networks` para `medio/02-networks.mdx`); a ambientação é `<curso>/ambientacao`. Os IDs são usados no progresso, no `<Quiz id>` e no `<Evolucao de>`, então não os renomeie depois de publicados.
-- Frontmatter obrigatório: `titulo`, `resumo` e `duracao` (ex.: `"20 min"`).
-
-### 3. Formato da aula
-
-O público já programa: não explique terminal, variável ou HTTP básico; declare o que é pré-requisito no `curso.yaml`. Ordem das seções:
-
-**Problema → Conceito → Analogia** (quando ajuda) **→ Diagrama** (quando ajuda) **→ Exemplo real** (código executável) **→ Resumo → Quiz**.
-
-Regras:
-
-- Os headings começam em `##`; o h1 é o `titulo` do frontmatter.
-- O quiz vem depois do Resumo, sem heading `## Quiz` (o componente já tem título).
-- Comandos e arquivos devem funcionar como escritos. Nos exemplos: portas de banco em `127.0.0.1`, nunca secrets reais, `.env` fora do Git.
-- A última aula de cada nível fecha com uma retrospectiva: o que você domina agora e o que o próximo nível melhora.
-- Links internos nas aulas são relativos à URL da aula (`/cursos/<curso>/<nivel>/<slug>/`), nunca com `/dev-hub/`: `../outra-aula/` no mesmo nível, `../../medio/volumes/` em outro nível, `../../ambientacao/` ou `../../projeto/` a partir de um nível, e `../basico/<slug>/` ou `../projeto/` a partir da ambientação. O `npm run check` resolve esses links e acusa os quebrados.
-
-Importe os componentes no topo do MDX (o caminho relativo depende da profundidade; em `aulas/<nivel>/`):
-
-```mdx
-import Callout from "../../../../../components/Callout.astro";
-import Evolucao from "../../../../../components/Evolucao.astro";
-import Quiz from "../../../../../components/Quiz.astro";
-```
-
-### 4. Componentes
-
-**`<Callout tipo="dica|atencao|nunca">`** destaca um aviso no texto.
-
-**`<Evolucao>`** é obrigatório sempre que a aula substitui uma prática ensinada antes, mostrando o ganho concreto (tempo, tamanho, segurança, reprodutibilidade). `de` é o ID da aula onde a prática original foi ensinada; o conteúdo interno descreve o ganho:
-
-```mdx
-<Evolucao
-  de="docker/basico/primeiro-dockerfile"
-  antes="Dockerfile sem USER: o processo roda como root"
-  agora="USER node antes do CMD: o processo roda sem privilégios"
->
-O que se ganha com a troca.
-</Evolucao>
-```
-
-**`<Quiz id="<id da aula>" perguntas={[...]} />`** fecha a aula. Cada pergunta tem `enunciado` e `alternativas` com `texto`, `explicacao` (em todas) e `correta: true` em exatamente uma. O build valida isso e falha se estiver errado. Use 3 a 4 perguntas, varie a posição da correta, não faça a correta sempre a mais longa e use distratores plausíveis (erros reais):
-
-```mdx
-<Quiz
-  id="docker/basico/imagens-containers-registry"
-  perguntas={[
-    {
-      enunciado: "Pergunta?",
-      alternativas: [
-        { texto: "Errada.", explicacao: "Por que está errada." },
-        { texto: "Certa.", correta: true, explicacao: "Por que está certa." },
-        { texto: "Outra errada.", explicacao: "Por que está errada." },
-      ],
-    },
-  ]}
-/>
-```
-
-### 5. Trilhas
-
-Para incluir o curso numa trilha, adicione o id dele em `cursos` de `src/content/trilhas/<trilha>.yaml` (ou crie uma nova trilha):
-
-```yaml
-titulo: "Backend & DevOps"
-resumo: "..."
-cursos:
-  - docker
-```
-
-### 6. Projeto final
-
-Crie `projetos/<curso>/` com:
-
-- `README.md`: escopo, requisitos e roadmap em etapas (fonte de verdade do progresso). É renderizado em `/cursos/<curso>/projeto/`.
-- `CLAUDE.md`: orientação curta para o assistente, apontando para o README e para a skill de avaliação.
-- `.claude/skills/avaliar-projeto/SKILL.md`: skill `/avaliar-projeto` que audita o progresso do aluno sem implementar nada.
-
-O build gera sozinho `downloads/<curso>-projeto-final.zip` com esses arquivos para toda pasta de `projetos/` que tenha `README.md`. O `.gitattributes` força LF nesses arquivos para o zip sair igual no Windows e no CI.
-
-### 7. Verificar
-
-Rode `npm test && npm run check`. O build valida os schemas e os quizzes, e o `check` falha se houver link quebrado.
-
-## Referências locais
-
-`docs/referencias/` guarda material de origem (PDFs e textos extraídos) e é só local: está no `.gitignore` e não deve ser versionado.
