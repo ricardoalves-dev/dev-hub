@@ -14,7 +14,7 @@ Os cursos são escritos pelo Claude. O que diferencia o Dev Hub de uma lista de 
 - **Projeto de conclusão avaliável.** Cada curso termina com um projeto definido por um `README.md` (escopo, requisitos e roadmap em etapas) e uma **skill do Claude Code** que audita o código do estudante contra esse README.
 - **Ninguém se perde.** O estudante sempre sabe o que já concluiu, onde parou e o que vem a seguir, dentro de um curso e dentro de uma trilha.
 
-Referência de qualidade e estilo: o material "🐳 Aprendizagem Docker e Containerização", em `docs/referencias/aulas-docker-original.pdf` (arquivo local, **fora do Git** via `.gitignore`, porque o repositório é público; 8 módulos com quizzes; extraia o texto com `pdftotext -layout`, que está disponível na máquina), e o repositório `sandbox-docker` em `C:\Users\ricar\Desktop\Projetos\sandbox-docker` (README do projeto e skill `.claude/skills/update-pending-task/SKILL.md`). O curso de Docker do Dev Hub **reorganiza, revisa e completa** esse PDF, reaproveitando analogias, diagramas, exemplos e quizzes. Não é para reescrever do zero.
+Referência de qualidade e estilo: o material "🐳 Aprendizagem Docker e Containerização", em `docs/referencias/aulas-docker-original.pdf` (arquivo local, **fora do Git** via `.gitignore`, porque o repositório é público; 8 módulos com quizzes; extraia o texto com `pdftotext -layout`, que está disponível na máquina), e o repositório `sandbox-docker`, clonado ao lado deste em `../sandbox-docker` (README do projeto e skill `.claude/skills/update-pending-task/SKILL.md`). O curso de Docker do Dev Hub **reorganiza, revisa e completa** esse PDF, reaproveitando analogias, diagramas, exemplos e quizzes. Não é para reescrever do zero.
 
 ## 2. Objetivos, não-objetivos e anti-objetivos
 
