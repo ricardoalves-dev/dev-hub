@@ -140,6 +140,15 @@ describe.skipIf(!existsSync(workflow))("workflow dos laboratórios", () => {
   });
 });
 
+describe("autenticacao etapa 1", () => {
+  it("a imagem da api emite tokens de validade curta (JWT_VALIDADE <= 30)", async () => {
+    const texto = await readFile(path.join(raiz, "laboratorios", "autenticacao", "etapa-1", "api", "Dockerfile"), "utf8");
+    const m = /JWT_VALIDADE[=\s]+(\d+)/.exec(texto);
+    expect(m, "JWT_VALIDADE no Dockerfile").not.toBeNull();
+    expect(Number(m![1])).toBeLessThanOrEqual(30);
+  });
+});
+
 describe("PALAVRAS_PROIBIDAS", () => {
   const padroes = PALAVRAS_PROIBIDAS.map((p) => new RegExp(p, "i"));
   const casa = (t: string) => padroes.some((p) => p.test(t));
