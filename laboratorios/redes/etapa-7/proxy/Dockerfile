@@ -4,6 +4,7 @@
 # também está em /etc/nginx/certs. Correção sem mexer na imagem: montar uma config que aponte
 # para api.interno.lab.crt/.key (ver ../correcao-referencia.yaml).
 FROM nginx:1.28.0-alpine
+LABEL org.opencontainers.image.source="https://github.com/ricardoalves-dev/dev-hub"
 
 COPY etapa-7/pki/legado.crt /etc/nginx/certs/legado.interno.lab.crt
 COPY etapa-7/pki/legado.key /etc/nginx/certs/legado.interno.lab.key

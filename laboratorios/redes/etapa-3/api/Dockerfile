@@ -1,6 +1,7 @@
 # Etapa 3: a api é a mesma da etapa 2 já corrigida (HOST=0.0.0.0, PORT=8080). O defeito está na
 # zona do CoreDNS (imagem dns), que aponta api.interno.lab para o serviço legado.
 FROM node:24.22.2-alpine3.24
+LABEL org.opencontainers.image.source="https://github.com/ricardoalves-dev/dev-hub"
 
 RUN apk add --no-cache iptables
 

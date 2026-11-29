@@ -1,8 +1,8 @@
-# O cliente recebe conexão recusada na API
+# O cliente não consegue se conectar à API
 
 ## O que chegou
 
-> Oi! O cliente de integração que consome a nossa API parou de funcionar depois que subi o ambiente local com o compose do projeto: toda chamada a `http://localhost:8080/health` termina em "connection refused". O contêiner da `api` aparece como `Up` no `docker compose ps` e os logs mostram a API iniciando normalmente. A porta está publicada no compose e não mexemos nele. Consegue investigar?
+> Oi! O cliente de integração que consome a nossa API parou de funcionar depois que subi o ambiente local com o compose do projeto: toda chamada a `http://localhost:8080/health` termina em erro de conexão (de um contêiner da mesma rede, a conexão é recusada). O contêiner da `api` aparece como `Up` no `docker compose ps` e os logs mostram a API iniciando normalmente. A porta está publicada no compose e não mexemos nele. Consegue investigar?
 
 O esperado: `GET /health` na API devolve `200`, tanto para um serviço da rede do cenário quanto para o cliente, pela porta publicada no seu computador (`http://localhost:8080`).
 
@@ -25,6 +25,8 @@ Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e po
 Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço assim, copie-o para um arquivo local com `docker compose cp <serviço>:<caminho> ./copia.txt` e abra o `copia.txt`.
 
 No Git Bash do Windows, caminhos absolutos (que começam com `/`) usados em comandos são reescritos antes de chegar ao contêiner; nesse caso, prefixe o comando com `MSYS_NO_PATHCONV=1`.
+
+Se o `docker compose up` falhar com "port is already allocated" ou "Pool overlaps with other one", derrube a etapa anterior e outras pilhas que estejam de pé (`docker compose down` na pasta delas e `docker network prune`) e tente de novo.
 
 Para derrubar tudo ao final: `docker compose down`.
 

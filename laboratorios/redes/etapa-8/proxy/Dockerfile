@@ -5,6 +5,7 @@
 # Correção sem mexer na imagem: montar uma config com `proxy_pass http://api:8080;` em
 # /etc/nginx/conf.d/default.conf (ver ../correcao-referencia.yaml).
 FROM nginx:1.28.0-alpine
+LABEL org.opencontainers.image.source="https://github.com/ricardoalves-dev/dev-hub"
 
 COPY etapa-8/proxy/default.conf /etc/nginx/conf.d/default.conf
 

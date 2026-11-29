@@ -5,6 +5,7 @@
 > Oi! Depois que subi o ambiente local com o compose do projeto, a chamada à API não termina: `http://localhost:8080/health` fica carregando e, depois de um tempo, estoura o tempo limite (timeout), sem devolver nada. O contêiner da `api` aparece como `Up` no `docker compose ps` e os logs dela mostram a API iniciando normalmente. A porta está publicada no compose e não mexemos nele. Consegue investigar?
 
 O esperado: `GET /health` na API devolve `200` em até 3 segundos, tanto a partir de um serviço da rede do cenário quanto pela porta publicada no seu computador (`http://localhost:8080`).
+
 ## Como subir
 
 Nesta pasta (`cenarios/etapa-4`):
@@ -24,6 +25,8 @@ Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e po
 Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço assim, copie-o para um arquivo local com `docker compose cp <serviço>:<caminho> ./copia.txt` e abra o `copia.txt`.
 
 No Git Bash do Windows, caminhos absolutos (que começam com `/`) usados em comandos são reescritos antes de chegar ao contêiner; nesse caso, prefixe o comando com `MSYS_NO_PATHCONV=1`.
+
+Se o `docker compose up` falhar com "port is already allocated" ou "Pool overlaps with other one", derrube a etapa anterior e outras pilhas que estejam de pé (`docker compose down` na pasta delas e `docker network prune`) e tente de novo.
 
 Para derrubar tudo ao final: `docker compose down`.
 

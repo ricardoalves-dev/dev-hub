@@ -33,6 +33,9 @@
 #   Se houver PowerShell (`pwsh`, senão `powershell.exe`), o verificar.ps1 também roda nas duas
 #   rodadas, com as mesmas expectativas do verificar.sh e LAB_COMPOSE_ARGS no ambiente. Sem
 #   PowerShell, o script avisa e segue só com o verificar.sh.
+#   Na rodada com correção, como os serviços não têm healthcheck e o `up --wait` volta assim
+#   que os contêineres iniciam, o verificar (.sh e .ps1) é tentado até 10 vezes, com 1 s entre
+#   as tentativas, até passar. Na rodada sem correção, cada verificar roda uma única vez.
 #
 # Contrato das correções (correcao-referencia.yaml e o correcao.yaml do aluno):
 #   Caminhos relativos num arquivo -f extra resolvem a partir da pasta do PRIMEIRO -f
@@ -139,15 +142,25 @@ if [ -n "$ps" ]; then
     || falhar "verificar.ps1 saiu com erro sem imprimir AINDA COM PROBLEMA"
 fi
 
+# Roda um comando até passar (até 10 tentativas, 1 s entre elas); o status é o da última.
+com_tentativas() {
+  local i=1
+  until "$@"; do
+    [ "$i" -lt 10 ] || return 1
+    i=$((i + 1))
+    sleep 1
+  done
+}
+
 # 3. Com a correção de referência: o verificar precisa passar.
 export LAB_COMPOSE_ARGS="-f $compose -f $correcao -p $projeto"
 echo "==> subindo com a correção de referência"
 docker compose $LAB_COMPOSE_ARGS up -d --wait || falhar "'up --wait' com a correção terminou com erro"
 echo "==> verificar com correção (precisa passar)"
-sh "$verificar" || falhar "verificar.sh falhou com a correção de referência"
+com_tentativas sh "$verificar" || falhar "verificar.sh falhou com a correção de referência"
 if [ -n "$ps" ]; then
   echo "==> verificar.ps1 com correção (precisa passar)"
-  saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)" \
+  saida="$(com_tentativas "$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)" \
     || { printf '%s\n' "$saida"; falhar "verificar.ps1 falhou com a correção de referência"; }
   saida="$(printf '%s\n' "$saida" | tr -d '\r')"
   printf '%s\n' "$saida"

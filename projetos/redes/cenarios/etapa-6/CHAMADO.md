@@ -28,6 +28,8 @@ Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço as
 
 No Git Bash do Windows, caminhos absolutos (que começam com `/`) usados em comandos são reescritos antes de chegar ao contêiner; nesse caso, prefixe o comando com `MSYS_NO_PATHCONV=1`.
 
+Se o `docker compose up` falhar com "port is already allocated" ou "Pool overlaps with other one", derrube a etapa anterior e outras pilhas que estejam de pé (`docker compose down` na pasta delas e `docker network prune`) e tente de novo.
+
 Para derrubar tudo ao final: `docker compose down`.
 
 ## Ajustes que você pode fazer no correcao.yaml
