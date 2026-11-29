@@ -1,0 +1,300 @@
+---
+titulo: "Método de diagnóstico por camadas"
+resumo: "Como investigar um problema de conectividade sem chutar: a mensagem exata, o ponto de vista certo e um roteiro que sobe as camadas (DNS, TCP, TLS, HTTP, aplicação) com um comando que confirma ou descarta cada uma. A ponte para o laboratório."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “é problema de rede”
+
+Quarta-feira, 15h. O serviço de pedidos não consegue falar com o de estoque. Em dez minutos, o canal do incidente tem: alguém que reiniciou o pod do estoque “para garantir”, alguém que dobrou o timeout do cliente, alguém que abriu um chamado para o time de infra com o título “problema de rede” e alguém que sugeriu voltar a versão de ontem. Nenhuma dessas ações partiu de uma evidência, e duas delas apagaram a evidência que existia: o pod reiniciado não tem mais o estado de antes, e o timeout maior mudou o sintoma.
+
+“É problema de rede” não é um diagnóstico. A rede tem pelo menos quatro camadas entre o seu código e o do outro serviço, cada uma com o seu jeito de falhar e o seu comando para testar. Dizer **qual** camada falhou, com a saída que prova, é o que transforma a frase num chamado que alguém consegue resolver. Esta aula junta o que você aprendeu até aqui num método.
+
+## O conceito: três perguntas e um roteiro
+
+### Antes de qualquer comando
+
+**1. Qual é a mensagem exata, e quanto tempo levou?** Não “deu erro de conexão”: a linha inteira do log, com o código. `Could not resolve host`, `Connection refused`, `Connection timed out`, `SSL certificate problem`, `502 Bad Gateway` apontam para camadas diferentes, e o tempo separa recusa (na hora) de timeout (depois do prazo), como na [aula de TCP e UDP](../../basico/tcp-udp/). Muitas vezes a mensagem já diz por qual camada começar.
+
+**2. De onde?** O teste precisa rodar **no mesmo lugar** de quem reclama: dentro do container do serviço de pedidos, não no seu notebook. O DNS que ele usa, as rotas, o `localhost` e os firewalls no caminho dele são outros. Um `curl` que funciona na sua máquina não prova nada sobre o container. Num Compose, é `docker compose exec <serviço> ...`; no Kubernetes, `kubectl exec` (ou um container de depuração do lado); numa VM, SSH nela.
+
+**3. O que mudou?** Deploy, configuração, certificado renovado, regra de firewall, DNS. Não para voltar a versão no escuro, mas para saber onde olhar primeiro.
+
+### O roteiro
+
+Depois, suba as camadas **na ordem em que a requisição as atravessa**. Cada camada só pode funcionar se a de baixo funcionou, então o primeiro degrau que falha é onde está o problema, e tudo o que está acima dele é consequência.
+
+| Camada | A pergunta | O comando | Confirma | Falha típica |
+|---|---|---|---|---|
+| **DNS** | O nome resolve para o IP certo, visto daqui? | `getent hosts nome` (como a aplicação resolve) e `dig nome` (o que o servidor DNS responde) | Um IP, e é o esperado | `Could not resolve host`, `NXDOMAIN`, ou um IP antigo ou errado |
+| **TCP** | Uma conexão abre nesse IP e porta? | `nc -zv -w 3 host porta` | `succeeded` / `open` | `Connection refused` (ninguém escuta), `timed out` (descartado no caminho) |
+| **TLS** | O handshake completa e o certificado vale para esse nome? | `openssl s_client -connect host:443 -servername nome -verify_hostname nome -brief` | `Verification: OK` e `Verified peername` | `handshake failure`, `certificate has expired`, nome que não confere |
+| **HTTP** | Que status e headers voltam? Quem os escreveu? | `curl -sv URL` | O status esperado | `5xx`, `4xx`, redirecionamento em laço; `Server:` diz se foi um proxy |
+| **Aplicação** | A resposta está certa? O que o serviço registrou? | O corpo da resposta, os logs, `curl -w` para o tempo | O conteúdo esperado, no tempo esperado | `200` com conteúdo errado, erro no log, lentidão no primeiro byte |
+
+Três regras para o roteiro funcionar:
+
+- **Cada camada se prova com uma saída**, não com uma opinião. “O DNS está certo” vale quando você tem o `getent` mostrando o IP, visto de dentro do serviço.
+- **Descartar também é resultado.** Se o TCP abre, firewall e “o serviço caiu” estão descartados para esse caminho; escreva isso. A lista de hipóteses descartadas é o que impede o time de voltar a elas em meia hora.
+- **Cada salto tem o seu roteiro.** Com um proxy no meio, como na [aula de proxy reverso](../proxy-reverso-load-balancer/), são duas conexões: cliente → proxy e proxy → upstream. Um `502` diz que o primeiro trecho funcionou até o HTTP; o segundo trecho precisa do roteiro inteiro, rodado **de dentro do proxy**.
+
+E onde ficaram o firewall e o NAT da [aula anterior](../firewall-nat-redes-privadas/)? Eles aparecem na camada TCP: um filtro que descarta vira timeout, um que rejeita vira recusa. O roteiro não precisa de um degrau para eles; precisa de você ler o sintoma do TCP e saber o que ele quer dizer. Quando nem assim fica claro o que está acontecendo, o próximo passo é olhar os pacotes, assunto da [próxima aula](../tcpdump-wireshark/).
+
+### Uma mudança de cada vez
+
+Com a camada identificada, levante uma hipótese, mude **uma** coisa e repita **o mesmo comando** que mostrou o problema. Se mudar duas coisas e o sintoma sumir, você não sabe qual resolveu, e a outra pode ter criado um problema novo. A correção só está confirmada quando o comando que falhava passa a funcionar, rodado do mesmo lugar.
+
+## A analogia: a infiltração no prédio
+
+Aparece uma mancha no teto do apartamento 302. O síndico chuta: “é o encanamento do prédio, vamos chamar a empresa”. O encanador experiente não chuta. Primeiro pergunta onde exatamente está a mancha e desde quando (a mensagem e o tempo). Depois sobe no apartamento de cima, e não no térreo (o ponto de vista). E aí testa em ordem, do registro geral para a torneira: a água chega no andar? Chega no apartamento? O cano do banheiro segura pressão? O rejunte do box está inteiro? Cada teste descarta um trecho, e o primeiro que falha é o lugar da infiltração. Trocar o cano do prédio inteiro por garantia é o “reinicia tudo”.
+
+## O diagrama: o roteiro como escada
+
+```text
+                                              o primeiro degrau que falha
+                                              é onde está o problema
+ 5. aplicação   corpo certo? log? tempo?      ── resposta certa ─────────▶ fim
+       ▲
+ 4. HTTP        curl -sv: status, Server      ── 5xx de proxy? repita o roteiro
+       ▲                                         de dentro do proxy, para o upstream
+ 3. TLS         openssl s_client              ── Verification: OK
+       ▲        -servername -verify_hostname     + Verified peername
+                (só se for HTTPS)
+ 2. TCP         nc -zv host porta             ── succeeded / refused / timed out
+       ▲
+ 1. DNS         getent hosts / dig            ── IP esperado?
+       ▲
+ 0. antes       mensagem exata + tempo, de onde (dentro de quem reclama), o que mudou
+```
+
+## Na prática: um incidente do começo ao fim
+
+### 1. O cenário
+
+O serviço de pedidos reclama que `GET http://api:8000/pedidos` falha. Suba uma API que reproduz a situação, com uma rota de saúde que funciona e a rota de pedidos com um defeito:
+
+<Callout tipo="atencao">
+Rode os comandos desta seção num terminal bash: Linux, macOS, WSL ou Git Bash no Windows. O script vai entre aspas simples, e o Windows PowerShell 5.1 descarta as aspas duplas de dentro dele ao repassar para o `docker`.
+</Callout>
+
+```bash
+docker network create aula-roteiro
+
+docker run -d --name api --network aula-roteiro nicolaka/netshoot:v0.16 python3 -u -c '
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Api(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok\n")
+        else:
+            print("ERRO: falha ao consultar o banco: senha invalida para o usuario pedidos")
+            self.send_response(500)
+            self.end_headers()
+
+HTTPServer(("0.0.0.0", 8000), Api).serve_forever()
+'
+```
+
+O kit, na mesma rede, faz o papel do serviço de pedidos: é dele o ponto de vista que importa.
+
+```bash
+docker run --rm -it --network aula-roteiro nicolaka/netshoot:v0.16
+```
+
+### 2. Subindo a escada
+
+**DNS.** O nome resolve, visto daqui?
+
+```bash
+getent hosts api
+```
+
+```text
+172.19.0.2        api  api
+```
+
+Resolve, para o IP do container `api` (o IP varia). DNS confirmado.
+
+**TCP.** Uma conexão abre nesse IP e porta?
+
+```bash
+nc -zv -w 3 api 8000
+```
+
+```text
+Connection to api (172.19.0.2) 8000 port [tcp/*] succeeded!
+```
+
+Abre. Estão descartados de uma vez: processo fora do ar, porta errada, firewall no caminho. Não adianta reiniciar o container nem abrir chamado de firewall.
+
+**TLS.** A URL é `http://`: não há TLS neste salto. Pule, mas registre que pulou e por quê.
+
+**HTTP.** Que status volta, e quem o escreveu?
+
+```bash
+curl -si http://api:8000/pedidos
+curl -si http://api:8000/health
+```
+
+```text
+HTTP/1.0 500 Internal Server Error
+Server: BaseHTTP/0.6 Python/3.14.5
+...
+HTTP/1.0 200 OK
+Server: BaseHTTP/0.6 Python/3.14.5
+...
+```
+
+Um `500`, escrito pela própria aplicação (o `Server` é o servidor Python, não um proxy). E o `/health` responde `200` no mesmo servidor: a falha é da rota, não da máquina.
+
+**Aplicação.** O que o serviço registrou? No primeiro terminal:
+
+```bash
+docker logs api 2>&1 | tail -2
+```
+
+```text
+ERRO: falha ao consultar o banco: senha invalida para o usuario pedidos
+172.19.0.3 - - [29/Nov/2026 04:35:59] "GET /pedidos HTTP/1.1" 500 -
+```
+
+A causa está na aplicação: a credencial do banco. O chamado certo vai para quem cuida dessa configuração, com quatro camadas provadas pelo caminho. E repare no que **não** aconteceu: ninguém reiniciou nada, ninguém mexeu em timeout, e nenhuma evidência se perdeu.
+
+### 3. O roteiro numa linha só
+
+O `curl -w` imprime o tempo acumulado de cada etapa. Uma etapa que não aconteceu fica em `0`, então a **primeira etapa zerada** mostra onde a requisição parou. Com `%{exitcode}` e `%{errormsg}`, ele diz também o motivo. Ainda no kit:
+
+```bash
+W='dns %{time_namelookup}  tcp %{time_connect}  tls %{time_appconnect}  status %{http_code}  saida %{exitcode}: %{errormsg}\n'
+
+curl -s -o /dev/null -m 15 -w "$W" http://api-pedidos:8000/pedidos
+curl -s -o /dev/null -m 15 -w "$W" http://api:9000/pedidos
+curl -s -o /dev/null -m 15 -w "$W" --connect-to api.errado.test:443:example.com:443 https://api.errado.test/
+curl -s -o /dev/null -m 15 -w "$W" http://api:8000/pedidos
+curl -s -o /dev/null -m 15 -w "$W" https://example.com/
+```
+
+```text
+dns 0.000000  tcp 0.000000  tls 0.000000  status 000  saida 6: Could not resolve host: api-pedidos (Domain name not found)
+dns 0.000728  tcp 0.000000  tls 0.000000  status 000  saida 7: Failed to connect to api:9000 after 0 ms: Could not connect to server
+dns 0.002260  tcp 0.010393  tls 0.000000  status 000  saida 35: TLS connect error: error:0A000410:SSL routines::ssl/tls alert handshake failure
+dns 0.000590  tcp 0.000710  tls 0.000000  status 500  saida 0:
+dns 0.002016  tcp 0.010692  tls 0.026964  status 200  saida 0:
+```
+
+Linha a linha:
+
+1. Parou no **DNS**: o nome não existe (saída `6`). No Docker Desktop, um nome desconhecido pode levar alguns segundos para dar erro, porque o DNS do Docker repassa a pergunta ao resolvedor da sua máquina antes de desistir.
+2. O DNS resolveu, parou no **TCP**: recusa (saída `7`), ninguém escuta na `9000`.
+3. DNS e TCP funcionaram, parou no **TLS**. O `--connect-to` mandou o `curl` conectar no `example.com` pedindo, no SNI, um nome para o qual aquele servidor não tem certificado: ele encerrou o handshake.
+4. Tudo funcionou até o **HTTP**, e o servidor respondeu `500`. Sem TLS, o `tls` fica em `0` mesmo dando certo: leia o zero junto com o esquema da URL.
+5. Tudo verde, com TLS.
+
+Os tempos variam com a sua rede. O que importa é onde aparece o primeiro zero e qual é a saída.
+
+### 4. O degrau do TLS por inteiro
+
+Quando o salto é HTTPS, o `openssl s_client` mostra o que o `curl` resume:
+
+```bash
+openssl s_client -connect example.com:443 -servername example.com \
+  -verify_hostname example.com -brief </dev/null
+```
+
+```text
+Connecting to 172.66.147.243
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=example.com
+Hash used: SHA256
+Signature type: ecdsa_secp256r1_sha256
+Verification: OK
+Verified peername: example.com
+...
+```
+
+O `-servername` manda o nome no SNI, para o servidor escolher o certificado; o `-verify_hostname` manda o `openssl` conferir se o certificado vale para esse nome. Sem ele, o `Verification: OK` só garante a **cadeia** (assinada por uma raiz conhecida, dentro da validade), não o nome. Com ele, um nome que não confere aparece como `verify error:num=62:hostname mismatch`. `Verification: OK` com `Verified peername` confirma o degrau. Os modos de falhar (nome, validade, cadeia incompleta, raiz desconhecida) e a leitura da cadeia completa estão na [aula de HTTPS e TLS](../../medio/https-tls/).
+
+### 5. Limpe
+
+Digite `exit` no kit e rode:
+
+```bash
+docker rm -f api
+docker network rm aula-roteiro
+```
+
+## A ponte para o laboratório
+
+O [laboratório](../../projeto/) é este método aplicado oito vezes. Cada chamado chega como chegaria no trabalho: um sintoma descrito por alguém que já concluiu alguma coisa (“o contêiner está de pé”, “não mexemos no compose”) e um cenário que reproduz o problema. As descrições não dizem a camada, e várias parecem, à primeira leitura, “problema de rede”. Os arquivos do cenário parecem certos de propósito: a causa só aparece com os comandos.
+
+Para cada chamado:
+
+1. **Reproduza** o sintoma você mesmo e anote a mensagem exata e o tempo. Diferencie o que o chamado relatou do que você viu.
+2. **Escolha o ponto de vista**: de onde o cliente do chamado faz a chamada? Rode os testes de lá (`docker compose exec ferramentas ...`) e, quando fizer sentido, de dentro do próprio serviço (`docker compose exec <serviço> ...`) para comparar.
+3. **Suba a escada** com os comandos da tabela, guardando a saída de cada degrau, inclusive os que deram certo.
+4. **Registre as hipóteses** que levantou e por que descartou cada uma. O modelo de relatório do laboratório tem uma tabela só para isso.
+5. **Corrija uma coisa** e confirme com o mesmo comando que mostrava o problema, e com o `verificar`.
+
+Passar no `verificar` sem saber dizer em que camada estava o problema é o equivalente a reiniciar o pod: o sintoma sumiu, a explicação não veio.
+
+## Resumo
+
+- “É problema de rede” não é diagnóstico. Diagnóstico é dizer **qual camada** falhou, com a saída que prova.
+- Antes dos comandos: a **mensagem exata e o tempo**, o **ponto de vista** (dentro de quem reclama) e **o que mudou**.
+- O roteiro sobe na ordem da requisição: **DNS** (`getent`, `dig`) → **TCP** (`nc -zv`) → **TLS** (`openssl s_client -servername`) → **HTTP** (`curl -sv`) → **aplicação** (corpo, logs, tempo). O primeiro degrau que falha é o lugar do problema.
+- O `curl -w` com os tempos de cada etapa e o `%{exitcode}` mostra numa linha onde a requisição parou.
+- Com proxy no caminho, cada salto tem o seu roteiro. Firewall e NAT aparecem no degrau do TCP, como timeout ou recusa.
+- Uma mudança de cada vez, confirmada com o mesmo comando, do mesmo lugar. Hipótese descartada também se registra.
+
+<NaReuniao
+  frases={[
+    "De dentro do serviço de pedidos, o nome resolve para o IP certo e a conexão TCP na 8443 abre; o handshake TLS falha com certificado expirado. É o certificado do estoque, não a rede.",
+    "Antes de reiniciar, vamos guardar a saída do curl -v e do nc de dentro do pod que reclama; depois do restart essa evidência some.",
+    "Descartamos DNS e firewall: o nome resolve e a porta abre de dentro do container. O 500 vem da própria aplicação, com erro de credencial do banco no log.",
+  ]}
+  mitos={[
+    { mito: "É problema de rede.", verdade: "Sem dizer a camada, a frase não ajuda ninguém. DNS, TCP, TLS e HTTP falham de jeitos diferentes, cada um com um comando que confirma ou descarta; o diagnóstico é o primeiro degrau que falha, com a saída que prova." },
+    { mito: "Do meu notebook funciona, então o problema não é de conectividade.", verdade: "O teste vale do ponto de vista de quem reclama. O container tem outro DNS, outras rotas, outro localhost e outros firewalls no caminho; o teste precisa rodar dentro dele." },
+  ]}
+/>
+
+<Quiz
+  id="redes/avancado/diagnostico-por-camadas"
+  perguntas={[
+    {
+      enunciado: "De dentro do container que reclama, getent hosts estoque devolve o IP esperado e nc -zv estoque 8080 dá succeeded. O que já está descartado?",
+      alternativas: [
+        { texto: "Um defeito na aplicação do estoque.", explicacao: "A conexão abrir não diz nada sobre o que a aplicação responde. Isso se testa nos degraus de HTTP e aplicação." },
+        { texto: "Um problema de resolução de nome ou de conexão nesse caminho: DNS errado, processo fora do ar, porta errada, firewall descartando.", correta: true, explicacao: "Os dois primeiros degraus estão provados, do ponto de vista certo. A investigação continua do TLS (se houver) para cima." },
+        { texto: "Qualquer problema de rede, inclusive num proxy que esteja entre os dois.", explicacao: "Só o caminho testado está descartado. Se houver um proxy, o trecho dele até o upstream precisa do próprio roteiro." },
+        { texto: "Nada: sem tcpdump não dá para descartar nenhuma camada.", explicacao: "Cada degrau tem um comando que o prova. Pacotes são para quando os comandos não explicam o que está acontecendo." },
+      ],
+    },
+    {
+      enunciado: "Um curl -w mostra dns 0,003, tcp 0,000, tls 0,000, status 000 e saída 28 depois de 10 s. Onde está o problema e qual é a hipótese mais forte?",
+      alternativas: [
+        { texto: "No DNS, porque o nome demorou para resolver.", explicacao: "O DNS resolveu em 3 ms. O primeiro zero é o do TCP." },
+        { texto: "No TLS, porque o tls está zerado.", explicacao: "O TLS zerado é consequência: a conexão TCP nunca abriu, então o handshake nem começou." },
+        { texto: "Na aplicação, que demorou mais de 10 s para responder.", explicacao: "Sem conexão aberta, a aplicação nem recebeu a requisição. Lentidão da aplicação mostraria tcp preenchido." },
+        { texto: "No TCP, por timeout: pacote descartado no caminho.", correta: true, explicacao: "Saída 28 é timeout, e o primeiro degrau zerado é o TCP: firewall que descarta, IP errado ou rota. Se fosse ninguém escutando, seria recusa (saída 7), na hora." },
+      ],
+    },
+    {
+      enunciado: "O cliente recebe 502 de um proxy. Do seu notebook, curl direto na aplicação responde 200. O que falta para descartar o trecho proxy → aplicação?",
+      alternativas: [
+        { texto: "Nada: se a aplicação responde, o problema é o cliente.", explicacao: "O seu notebook não é o proxy. O 502 diz que foi o proxy que não conseguiu resposta." },
+        { texto: "Rodar o roteiro de dentro do proxy, contra o endereço e a porta do upstream que estão na configuração dele.", correta: true, explicacao: "Cada salto tem o seu ponto de vista. O teste que importa é o do proxy até o upstream configurado, com o mesmo nome e a mesma porta." },
+        { texto: "Reiniciar o proxy e ver se o 502 some.", explicacao: "Reiniciar não prova nada e pode apagar a evidência. Se o defeito é de configuração, ele volta." },
+      ],
+    },
+  ]}
+/>
