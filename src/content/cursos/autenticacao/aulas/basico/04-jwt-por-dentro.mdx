@@ -340,26 +340,26 @@ Contar os pontos responde à pergunta da reunião em um segundo: três partes, �
     {
       enunciado: "Um colega propõe pôr o CPF do usuário na carga do JWT “porque o token é criptografado”. O que está errado?",
       alternativas: [
-        { texto: "Nada, desde que o token use HS256, que cifra a carga com o segredo.", explicacao: "HS256 é um HMAC: produz uma assinatura. A carga continua em base64url, legível." },
+        { texto: "Nada, desde que o token use HS256, que cifra a carga com o segredo de assinatura.", explicacao: "HS256 é um HMAC: produz uma assinatura. A carga continua em base64url, legível." },
         { texto: "Só o tamanho: CPF deixa o token grande demais para o header.", explicacao: "Onze dígitos não pesam. O problema é que qualquer um lê." },
-        { texto: "O JWT comum é um JWS: a carga é só base64url e qualquer pessoa com o token a lê.", correta: true, explicacao: "A assinatura impede alteração, não leitura. Dado sensível não vai na carga, ou se usaria JWE." },
+        { texto: "A carga de um JWS é só base64url: qualquer um com o token a lê.", correta: true, explicacao: "O JWT comum é um JWS. A assinatura impede alteração, não leitura. Dado sensível não vai na carga, ou se usaria JWE." },
       ],
     },
     {
       enunciado: "O que garante a assinatura de um JWS?",
       alternativas: [
         { texto: "Que o conteúdo não foi alterado e foi produzido por quem tem a chave.", correta: true, explicacao: "Integridade e autoria. Sem a chave, não se produz uma assinatura que bata com o cabeçalho e a carga alterados." },
-        { texto: "Que só o destinatário consegue ler a carga.", explicacao: "Isso seria sigilo, papel do JWE. Num JWS a carga é legível." },
-        { texto: "Que o token ainda não expirou.", explicacao: "Validade é a claim exp, conferida à parte. Um token expirado continua com assinatura correta." },
+        { texto: "Que só o destinatário que tem a chave consegue ler o conteúdo da carga.", explicacao: "Isso seria sigilo, papel do JWE. Num JWS a carga é legível." },
+        { texto: "Que o token ainda está dentro da validade e não foi revogado.", explicacao: "Validade é a claim exp, conferida à parte. Um token expirado continua com assinatura correta." },
       ],
     },
     {
       enunciado: "Um token tem exp = 1795980680. Como se interpreta esse número?",
       alternativas: [
-        { texto: "Milissegundos desde 1970, como o Date.now() do JavaScript.", explicacao: "NumericDate é em segundos. Comparar com Date.now() sem dividir por 1000 é um erro clássico." },
+        { texto: "Milissegundos desde 1970-01-01 UTC, no mesmo formato que o Date.now() do JavaScript devolve.", explicacao: "NumericDate é em segundos. Comparar com Date.now() sem dividir por 1000 é um erro clássico." },
         { texto: "Segundos de validade a partir do iat.", explicacao: "exp é um instante absoluto, não uma duração. A duração é exp − iat." },
         { texto: "Um contador interno do emissor, sem relação com o relógio.", explicacao: "É uma data: o instante a partir do qual o token não deve mais ser aceito." },
-        { texto: "Segundos desde 1970-01-01 UTC: o instante a partir do qual o token não vale mais.", correta: true, explicacao: "É uma NumericDate. new Date(exp * 1000) mostra a data; aqui, 29/11/2026 às 19:31:20 UTC." },
+        { texto: "Segundos desde 1970-01-01 UTC: o instante em que o token deixa de valer.", correta: true, explicacao: "É uma NumericDate. new Date(exp * 1000) mostra a data; aqui, 29/11/2026 às 19:31:20 UTC." },
       ],
     },
     {

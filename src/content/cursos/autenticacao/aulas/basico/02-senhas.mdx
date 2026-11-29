@@ -120,14 +120,19 @@ export async function conferir(senha: string, guardado: string): Promise<boolean
   if (algoritmo !== "scrypt" || !params || !salTexto || !hashTexto) return false;
   const valores = Object.fromEntries(params.split(",").map((par) => par.split("=")));
   const esperado = Buffer.from(hashTexto, "base64url");
-  const calculado = await derivar(senha, Buffer.from(salTexto, "base64url"), {
-    N: 2 ** Number(valores.ln),
-    r: Number(valores.r),
-    p: Number(valores.p),
-    maxmem: MAXMEM,
-  });
-  // timingSafeEqual exige buffers do mesmo tamanho; com tamanhos diferentes, ele lança erro.
-  return calculado.length === esperado.length && timingSafeEqual(calculado, esperado);
+  try {
+    const calculado = await derivar(senha, Buffer.from(salTexto, "base64url"), {
+      N: 2 ** Number(valores.ln),
+      r: Number(valores.r),
+      p: Number(valores.p),
+      maxmem: MAXMEM,
+    });
+    // timingSafeEqual exige buffers do mesmo tamanho; com tamanhos diferentes, ele lança erro.
+    return calculado.length === esperado.length && timingSafeEqual(calculado, esperado);
+  } catch {
+    // Texto guardado corrompido (parâmetros que o scrypt recusa): conta como senha que não confere.
+    return false;
+  }
 }
 ```
 
@@ -136,6 +141,7 @@ Detalhes que importam:
 - **`scrypt` assíncrono, não `scryptSync`**: a versão com callback roda no *threadpool* do libuv e não trava o *event loop*. Com `scryptSync` no login, cada tentativa congela a API inteira por centenas de milissegundos.
 - **`normalize("NFC")`**: “é” pode ser um caractere ou dois (e + acento). Sem normalizar, a mesma senha digitada em teclados diferentes pode dar hashes diferentes.
 - **O texto guardado é autodescritivo** (num formato inspirado no PHC: `$algoritmo$parâmetros$sal$hash`): `ln=17` é o log₂ de `N`. Assim, `conferir` usa os parâmetros com que **aquele** hash foi gerado, e você pode subir o custo depois.
+- **Texto corrompido não derruba o login**: se o que está no banco tem parâmetros que o scrypt recusa (um `ln=abc`, por exemplo), o `try/catch` faz `conferir` devolver `false` em vez de lançar uma exceção que viraria um `500`.
 
 `testar-senha.ts`:
 
@@ -157,6 +163,7 @@ console.time("conferir");
 console.log("senha certa:", await conferir(senha, h1));
 console.timeEnd("conferir");
 console.log("senha errada:", await conferir("ana-senha-do-lab!", h1));
+console.log("texto corrompido:", await conferir(senha, "$scrypt$ln=abc,r=8,p=1$c2Fs$aGFzaA"));
 ```
 
 ```bash
@@ -164,13 +171,14 @@ node testar-senha.ts
 ```
 
 ```text
-gerarHash: 300.063ms
-hash 1: $scrypt$ln=17,r=8,p=1$eEvmdgNKc-POvUQQV0JRww$gljF8dqOsuhTG-h3d8H6ek8_aRw44_2bpr5AirUZub4
-hash 2: $scrypt$ln=17,r=8,p=1$CECfYgxI-NAq0rq8YZZtKw$xi8kNudja0GkDRV8JjSE7ipKApLOhXq3IS1MvhcPHS4
+gerarHash: 303.206ms
+hash 1: $scrypt$ln=17,r=8,p=1$ultr8CN8P0Y-UdXCe1oZvA$5Abrjd2TcHQ2FuKhXxuj_MuKkFsWube1Vk6FkAUqMNw
+hash 2: $scrypt$ln=17,r=8,p=1$doDdgD0CoBr-U-RfkbqeVg$Vz0-W2yq7vcvng6wmQjPlnyTN4q752L-AZjtons_8pU
 iguais? false
 senha certa: true
-conferir: 291.267ms
+conferir: 300.299ms
 senha errada: false
+texto corrompido: false
 ```
 
 A mesma senha deu dois textos diferentes: o salt muda a cada cadastro. Mesmo assim, `conferir` reconhece a senha certa, porque lê o salt de dentro do texto. Cerca de 300 ms por operação, nesta máquina, é um custo aceitável para um login e enorme para quem quer chutar em massa. Os seus tempos e hashes vão ser outros.
@@ -261,15 +269,15 @@ Nunca registre a senha em log, nem o corpo da requisição de login. Um `console
       enunciado: "A API guarda as senhas cifradas com AES, e a chave fica numa variável de ambiente. Qual é o problema principal?",
       alternativas: [
         { texto: "AES está quebrado e deve ser trocado por RSA.", explicacao: "AES não está quebrado, e RSA também é reversível com a chave. O problema é usar criptografia reversível para senha." },
-        { texto: "Quem obtiver o banco e a chave lê todas as senhas de uma vez; a API só precisava conferir, com hash.", correta: true, explicacao: "Vazamentos de banco e configuração juntos são comuns. Com hash lento e salt, cada senha teria de ser adivinhada separadamente." },
-        { texto: "Falta salt: com salt, o AES passaria a ser adequado para senhas.", explicacao: "Salt é um conceito de hash. Criptografia reversível continua devolvendo a senha original para quem tem a chave." },
+        { texto: "Quem obtiver o banco e a chave lê todas as senhas; bastava conferir com hash.", correta: true, explicacao: "A API nunca precisou ler a senha, só conferir. Vazamentos de banco e configuração juntos são comuns. Com hash lento e salt, cada senha teria de ser adivinhada separadamente." },
+        { texto: "Falta salt: com um salt aleatório por usuário, o AES passaria a ser adequado para guardar senhas.", explicacao: "Salt é um conceito de hash. Criptografia reversível continua devolvendo a senha original para quem tem a chave." },
       ],
     },
     {
       enunciado: "Por que SHA-256 com salt ainda não é uma boa forma de guardar senha?",
       alternativas: [
         { texto: "Porque SHA-256 pode ser revertido para a senha original.", explicacao: "Não pode: é de mão única. O ataque é chutar senhas e comparar os hashes." },
-        { texto: "Porque o salt fica no banco, e o atacante o usa para desfazer o hash.", explicacao: "O salt não desfaz nada. Ele só obriga o atacante a atacar cada conta separadamente." },
+        { texto: "Porque o salt fica no banco, ao lado do hash, e o atacante o usa para desfazer o hash.", explicacao: "O salt não desfaz nada. Ele só obriga o atacante a atacar cada conta separadamente." },
         { texto: "Porque gera hashes de 256 bits, grandes demais para guardar.", explicacao: "32 bytes por senha não são problema nenhum. A questão é a velocidade." },
         { texto: "Porque é rápido: um atacante testa bilhões de palpites por segundo numa GPU.", correta: true, explicacao: "Para senha, o hash precisa ser lento de propósito e, de preferência, pesado em memória, como Argon2id e scrypt." },
       ],
@@ -279,7 +287,7 @@ Nunca registre a senha em log, nem o corpo da requisição de login. Um `console
       alternativas: [
         { texto: "Aumentar o maxmem nas opções do scrypt para acima de 128 MiB.", correta: true, explicacao: "O padrão do Node é 32 MiB, e esses parâmetros precisam de cerca de 128 × N × r = 128 MiB. Os parâmetros do OWASP ficam como estão." },
         { texto: "Reduzir o N até o erro desaparecer.", explicacao: "Isso some com o erro baixando a proteção abaixo do mínimo recomendado. O limite é do Node, não do algoritmo." },
-        { texto: "Trocar scrypt por scryptSync, que não tem limite de memória.", explicacao: "O scryptSync tem o mesmo maxmem e, além disso, trava o event loop a cada login." },
+        { texto: "Trocar scrypt por scryptSync, que não tem limite de memória e é mais simples de usar.", explicacao: "O scryptSync tem o mesmo maxmem e, além disso, trava o event loop a cada login." },
       ],
     },
     {

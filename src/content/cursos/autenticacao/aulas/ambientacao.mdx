@@ -183,25 +183,25 @@ O [laboratório de diagnóstico](../projeto/) é o projeto final, e cada aula pr
     {
       enunciado: "Por que uma API precisa receber uma credencial em toda requisição, e não só no login?",
       alternativas: [
-        { texto: "Porque o HTTP não guarda estado: nada no protocolo liga uma requisição às anteriores do mesmo cliente.", correta: true, explicacao: "Cada requisição é independente. A credencial em cada uma é o que permite à API saber quem está chamando." },
-        { texto: "Porque a conexão TCP é fechada depois de cada requisição, e com ela se perde o login.", explicacao: "Com keep-alive a conexão é reaproveitada, e mesmo assim o HTTP não associa identidade a ela. Proxies podem misturar usuários numa conexão." },
-        { texto: "Por exigência do TLS, que renegocia a chave a cada requisição.", explicacao: "O TLS não renegocia por requisição nem trata de identidade do usuário da API. A razão é o HTTP ser sem estado." },
+        { texto: "Porque o HTTP não guarda estado entre uma requisição e outra.", correta: true, explicacao: "Nada no protocolo liga uma requisição às anteriores do mesmo cliente: cada uma é independente. A credencial em cada uma é o que permite à API saber quem está chamando." },
+        { texto: "Porque a conexão TCP é fechada depois de cada requisição, e o login se perde junto com ela.", explicacao: "Com keep-alive a conexão é reaproveitada, e mesmo assim o HTTP não associa identidade a ela. Proxies podem misturar usuários numa conexão." },
+        { texto: "Porque o TLS renegocia a chave a cada requisição.", explicacao: "O TLS não renegocia por requisição nem trata de identidade do usuário da API. A razão é o HTTP ser sem estado." },
       ],
     },
     {
       enunciado: "Um colega propõe “trocar o cookie por JWT para ficar stateless”. O que está misturado nessa frase?",
       alternativas: [
-        { texto: "Nada: cookie sempre carrega sessão no servidor, e JWT sempre vai no header.", explicacao: "Não há essa amarração. Um JWT pode ir num cookie, e um id de sessão pode ir num header." },
-        { texto: "O transporte e o formato: cookie é como a credencial viaja; JWT é um formato que carrega o estado no próprio token.", correta: true, explicacao: "Deixar de guardar sessão no servidor é uma decisão; parar de usar cookie é outra. Dá para ter JWT dentro de cookie." },
-        { texto: "Segurança e desempenho: JWT é mais seguro, e cookie é mais rápido.", explicacao: "Nenhum dos dois é “mais seguro” em si. Cada combinação tem riscos próprios, discutidos no médio." },
+        { texto: "Nada: cookie sempre implica sessão guardada no servidor, e JWT sempre viaja no header Authorization.", explicacao: "Não há essa amarração. Um JWT pode ir num cookie, e um id de sessão pode ir num header." },
+        { texto: "Transporte e formato: cookie é como a credencial viaja; JWT é um formato.", correta: true, explicacao: "O JWT carrega o estado no próprio token, e isso independe de como ele viaja. Deixar de guardar sessão no servidor é uma decisão; parar de usar cookie é outra. Dá para ter JWT dentro de cookie." },
+        { texto: "Segurança e desempenho: JWT é mais seguro por ser assinado, e cookie é mais rápido por ir sozinho.", explicacao: "Nenhum dos dois é “mais seguro” em si. Cada combinação tem riscos próprios, discutidos no médio." },
       ],
     },
     {
       enunciado: "O servidor do exemplo tinha um contador que crescia a cada requisição. O que isso prova?",
       alternativas: [
-        { texto: "Que o HTTP guarda estado entre requisições do mesmo cliente.", explicacao: "O contador está na memória do processo e conta requisições de qualquer cliente. O protocolo não identificou ninguém." },
-        { texto: "Que a terceira requisição foi reconhecida como do mesmo usuário da segunda.", explicacao: "O log mostra o contrário: a terceira chegou sem credencial, tão anônima quanto a primeira." },
-        { texto: "Só que o processo do servidor guarda dados na própria memória; quem chama continua desconhecido sem credencial.", correta: true, explicacao: "Estado do processo não é identidade do cliente. É por isso que a sessão precisa de um id enviado pelo cliente." },
+        { texto: "Que o HTTP guarda estado entre requisições do mesmo cliente, por meio do keep-alive.", explicacao: "O contador está na memória do processo e conta requisições de qualquer cliente. O protocolo não identificou ninguém." },
+        { texto: "Que a terceira requisição foi reconhecida como sendo do mesmo usuário da segunda.", explicacao: "O log mostra o contrário: a terceira chegou sem credencial, tão anônima quanto a primeira." },
+        { texto: "Só que o processo do servidor guarda dados na própria memória, não que ele reconheça quem chama.", correta: true, explicacao: "Sem credencial, quem chama continua desconhecido: estado do processo não é identidade do cliente. É por isso que a sessão precisa de um id enviado pelo cliente." },
       ],
     },
   ]}

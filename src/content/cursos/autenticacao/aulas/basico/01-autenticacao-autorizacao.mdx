@@ -49,7 +49,7 @@ WWW-Authenticate: Bearer realm="api", error="invalid_token", error_description="
 - **`Basic`** (RFC 7617): usuário e senha em base64 no header `Authorization` de cada requisição. Base64 não esconde nada, então só faz sentido sobre HTTPS. Um navegador que recebe `401` com `Basic` abre aquela janelinha nativa de usuário e senha.
 - **`Bearer`** (RFC 6750): “quem porta o token, usa”. O cliente manda `Authorization: Bearer <token>`, e é o esquema das APIs que validam JWT. A RFC 6750 define códigos de erro para o desafio: `invalid_request` (requisição malformada, `400`), `invalid_token` (expirado, revogado, assinatura inválida, `401`) e `insufficient_scope` (o token não tem o escopo exigido, `403`). Quando a requisição veio **sem** credencial nenhuma, o desafio vai **sem** código de erro.
 
-Para sessão em cookie não existe esquema registrado. Muitas APIs respondem `401` sem `WWW-Authenticate`, o que descumpre a RFC. O nome do esquema é livre, e a aula de cookies usa um próprio.
+Para sessão em cookie não existe esquema registrado. Muitas APIs respondem `401` sem `WWW-Authenticate`, o que descumpre a RFC. A RFC 9110 espera que esquemas novos sejam registrados na IANA; o que se vê na prática, e o que a aula de cookies faz, é um esquema próprio **não registrado** (`Session realm="api"`), usado só para cumprir a exigência do desafio. Os clientes não o entendem: ele documenta, não negocia.
 
 ### “Como a API sabe que estou logado?”
 
@@ -306,8 +306,8 @@ A tabela foi gerada com `curl -s -o /dev/null -w '%{http_code} %header{www-authe
     {
       enunciado: "O usuário recebe 401 ao abrir o relatório. Um colega sugere dar a ele o papel de admin. O que você responde?",
       alternativas: [
-        { texto: "Faz sentido: 401 é falta de permissão, e o papel resolve.", explicacao: "Esse é o mito do nome “Unauthorized”. O 401 é sobre autenticação: a API não reconheceu a credencial." },
-        { texto: "Antes, é preciso ver se a credencial chega e ainda vale: 401 é falta de autenticação válida, e papel não muda isso.", correta: true, explicacao: "Token expirado, header ausente ou credencial de outra API dão 401. Permissão só entra em jogo depois que a identidade é conhecida." },
+        { texto: "Faz sentido: 401 é falta de permissão, e com o papel de admin ele passa a ter acesso ao relatório.", explicacao: "Esse é o mito do nome “Unauthorized”. O 401 é sobre autenticação: a API não reconheceu a credencial." },
+        { texto: "Primeiro, ver se a credencial chega e ainda vale: 401 é falta de autenticação válida.", correta: true, explicacao: "Papel não muda um 401. Token expirado, header ausente ou credencial de outra API dão 401. Permissão só entra em jogo depois que a identidade é conhecida." },
         { texto: "O 401 indica que o servidor está fora do ar; o papel não importa.", explicacao: "Servidor fora do ar não responde status nenhum, ou o proxy responde 502/503. Um 401 prova que alguém recebeu e recusou a credencial." },
         { texto: "O jeito é trocar para 403, que o front já trata.", explicacao: "Trocar o status esconde a causa e quebra clientes que usam o 401 para mandar ao login ou renovar o token." },
       ],
@@ -316,7 +316,7 @@ A tabela foi gerada com `curl -s -o /dev/null -w '%{http_code} %header{www-authe
       enunciado: "Segundo a RFC 9110, o que uma resposta 401 precisa ter?",
       alternativas: [
         { texto: "Um corpo JSON explicando o motivo.", explicacao: "O corpo é livre e opcional. O que a RFC exige é um header." },
-        { texto: "O header Location apontando para a página de login.", explicacao: "Location é de redirecionamento (3xx) e de 201. O 401 não redireciona." },
+        { texto: "O header Location apontando para a página de login, para o cliente ser redirecionado.", explicacao: "Location é de redirecionamento (3xx) e de 201. O 401 não redireciona." },
         { texto: "O header WWW-Authenticate com pelo menos um desafio.", correta: true, explicacao: "É obrigatório: ele diz ao cliente como se autenticar, por exemplo Bearer realm=\"api\"." },
       ],
     },
@@ -331,7 +331,7 @@ A tabela foi gerada com `curl -s -o /dev/null -w '%{http_code} %header{www-authe
     {
       enunciado: "Uma requisição com token inválido chega na rota de admin. Qual status ela deve receber?",
       alternativas: [
-        { texto: "403, porque a rota exige o papel admin.", explicacao: "A autorização nem chega a ser avaliada: sem identidade válida não há papel a conferir." },
+        { texto: "403, porque a rota exige o papel admin e o token não traz esse papel.", explicacao: "A autorização nem chega a ser avaliada: sem identidade válida não há papel a conferir." },
         { texto: "400, porque o token é inválido.", explicacao: "Na RFC 6750, 400 é para requisição malformada (invalid_request). Token expirado ou com assinatura inválida é invalid_token, com 401." },
         { texto: "401 com WWW-Authenticate: Bearer ..., error=\"invalid_token\".", correta: true, explicacao: "A autenticação roda antes e falha. O código de erro diferencia esse caso da ausência de credencial." },
       ],
