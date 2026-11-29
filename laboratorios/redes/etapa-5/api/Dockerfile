@@ -4,6 +4,7 @@
 # Ajuste que conserta sem mexer na imagem: montar uma config do nginx que envie o cabeçalho
 # (ver ../correcao-referencia.yaml).
 FROM node:24.22.2-alpine3.24
+LABEL org.opencontainers.image.source="https://github.com/ricardoalves-dev/dev-hub"
 
 # iptables em todas as apis do laboratório (o entrypoint comum aplica /etc/lab/firewall.rules
 # quando existir), para a presença dele não servir de pista em nenhuma etapa.

@@ -4,6 +4,7 @@
 # Correção sem mexer na imagem: montar uma config com `proxy_set_header X-Forwarded-Proto $scheme;`
 # em /etc/nginx/conf.d/default.conf (ver ../correcao-referencia.yaml).
 FROM nginx:1.28.0-alpine
+LABEL org.opencontainers.image.source="https://github.com/ricardoalves-dev/dev-hub"
 
 RUN apk add --no-cache openssl \
  && mkdir -p /etc/nginx/certs \
