@@ -1,0 +1,15 @@
+services:
+  api:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-5-api:1.0.0
+    cap_add: [NET_ADMIN]
+
+  proxy:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-5-proxy:1.0.0
+    ports:
+      - "8443:443"
+    depends_on: [api]
+
+  ferramentas:
+    image: nicolaka/netshoot:v0.16
+    command: sleep infinity
+    init: true
