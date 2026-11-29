@@ -26,6 +26,24 @@
 #   Como a variável é expandida sem aspas, os caminhos nela não podem ter espaços (os deste
 #   script são relativos à raiz do repositório e não têm).
 #   O verificar.sh imprime OK (saída 0) ou AINDA COM PROBLEMA (saída diferente de 0).
+#   Sem a correção, este script exige as duas coisas: saída diferente de 0 E o texto
+#   AINDA COM PROBLEMA. Exige também o serviço `ferramentas` rodando, para que uma pilha
+#   quebrada não conte como "problema reproduzido".
+#   O verificar.sh precisa ser POSIX sh (roda com `sh`, sem recursos de bash).
+#
+# Contrato das correções (correcao-referencia.yaml e o correcao.yaml do aluno):
+#   Caminhos relativos num arquivo -f extra resolvem a partir da pasta do PRIMEIRO -f
+#   (projetos/<curso>/cenarios/etapa-N/), não da pasta da correção. Por isso as correções
+#   não montam arquivos por caminho: um arquivo de configuração vai como config inline
+#   do Compose, montado no serviço:
+#     configs:
+#       nome: { content: | ... }
+#     services:
+#       x: { configs: [{ source: nome, target: /caminho/no/conteiner }] }
+#
+# Contrato dos Dockerfiles das etapas:
+#   Usar ENTRYPOINT ["sh","/app/entrypoint.sh"] (o bit de execução se perde em checkouts no
+#   Windows).
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -84,10 +102,17 @@ echo "==> subindo sem correção"
 if ! docker compose $LAB_COMPOSE_ARGS up -d --wait; then
   echo "aviso: 'up --wait' sem correção terminou com erro; seguindo para o verificar" >&2
 fi
-echo "==> verificar sem correção (precisa falhar)"
-if sh "$verificar"; then
+# Sem o ferramentas de pé o verificar falharia por outro motivo: isso não reproduz o chamado.
+docker compose $LAB_COMPOSE_ARGS ps --status running --services | grep -qx ferramentas \
+  || falhar "o serviço ferramentas não está rodando sem a correção: a pilha não subiu"
+echo "==> verificar sem correção (precisa falhar com AINDA COM PROBLEMA)"
+if saida="$(sh "$verificar" 2>&1)"; then
+  printf '%s\n' "$saida"
   falhar "verificar.sh passou sem a correção: o chamado não reproduz o problema"
 fi
+printf '%s\n' "$saida"
+printf '%s\n' "$saida" | grep -q "AINDA COM PROBLEMA" \
+  || falhar "verificar.sh saiu com erro sem imprimir AINDA COM PROBLEMA: falha inesperada"
 
 # 3. Com a correção de referência: o verificar precisa passar.
 export LAB_COMPOSE_ARGS="-f $compose -f $correcao -p $projeto"
