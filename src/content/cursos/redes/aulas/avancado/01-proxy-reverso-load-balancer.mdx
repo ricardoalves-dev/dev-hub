@@ -411,25 +411,25 @@ O [laboratório](../../projeto/) tem chamados com um proxy no caminho. Antes de 
     {
       enunciado: "O log do nginx mostra connect() failed (111: Connection refused) while connecting to upstream, e o cliente recebe 502. Qual é o próximo passo mais útil?",
       alternativas: [
+        { texto: "Procurar a exceção no log da API, que devolveu 502.", explicacao: "A API não chegou a receber a requisição: a conexão até ela foi recusada." },
         { texto: "Aumentar o proxy_read_timeout, porque a API está lenta demais para responder dentro do prazo.", explicacao: "Recusa não é lentidão: a conexão nem abriu. Mais tempo de leitura não muda nada." },
         { texto: "Testar, de dentro do proxy, o endereço e a porta que aparecem no log.", correta: true, explicacao: "Recusa quer dizer que o pacote chegou e ninguém escuta ali: processo morto, porta diferente, bind só no 127.0.0.1 ou upstream configurado errado. Compare com onde a API realmente escuta." },
-        { texto: "Procurar a exceção no log da API, que devolveu 502.", explicacao: "A API não chegou a receber a requisição: a conexão até ela foi recusada." },
       ],
     },
     {
       enunciado: "Uma requisição chega à aplicação numa conexão vinda de 203.0.113.5, o único balanceador da empresa, com X-Forwarded-For: 10.1.1.1, 198.51.100.20. Qual IP deve ser tratado como o cliente?",
       alternativas: [
+        { texto: "198.51.100.20, o último da lista, o IP que o balanceador acrescentou.", correta: true, explicacao: "O balanceador é confiável e acrescentou à direita o IP de quem conectou nele: 198.51.100.20. Tudo à esquerda disso veio do cliente e pode ser inventado." },
         { texto: "10.1.1.1, o primeiro da lista, que identifica o cliente original da requisição.", explicacao: "O primeiro é o que o cliente mandou no header. Qualquer um pode colocar um IP privado ali para parecer interno." },
         { texto: "203.0.113.5, o IP da conexão que chegou à aplicação.", explicacao: "Esse é o seu próprio balanceador, que fez a conexão. Ele não é o cliente." },
-        { texto: "198.51.100.20, o último da lista.", correta: true, explicacao: "O balanceador é confiável e acrescentou à direita o IP de quem conectou nele: 198.51.100.20. Tudo à esquerda disso veio do cliente e pode ser inventado." },
         { texto: "Nenhum: o X-Forwarded-For nunca é confiável.", explicacao: "A parte escrita pelos seus proxies é confiável. O que não se pode é acreditar no que veio antes deles." },
       ],
     },
     {
       enunciado: "O time quer rotear /api para um serviço e /admin para outro, atrás do mesmo domínio em HTTPS. Que tipo de balanceador isso exige?",
       alternativas: [
-        { texto: "Um L7, que termina o TLS e lê o caminho da requisição.", correta: true, explicacao: "Só lendo o HTTP dá para ver o caminho. Com o TLS cifrado, um L4 nem enxerga a URL." },
         { texto: "Um L4 com sessões presas, que manda cada caminho para a mesma instância.", explicacao: "Afinidade prende o cliente a uma instância, não um caminho a um serviço. E o L4 não vê caminhos." },
+        { texto: "Um L7, que termina o TLS e lê o caminho da requisição.", correta: true, explicacao: "Só lendo o HTTP dá para ver o caminho. Com o TLS cifrado, um L4 nem enxerga a URL." },
         { texto: "Qualquer um: o caminho viaja em texto no SNI.", explicacao: "O SNI leva só o nome do host. O caminho vai cifrado dentro do TLS." },
       ],
     },

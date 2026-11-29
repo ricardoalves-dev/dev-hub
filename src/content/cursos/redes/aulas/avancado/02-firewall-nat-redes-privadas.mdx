@@ -355,7 +355,7 @@ O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “
       enunciado: "Uma subnet tem uma network ACL sem estado que libera saída para a porta 443 e nada mais. As chamadas da aplicação para uma API externa dão timeout. Por quê?",
       alternativas: [
         { texto: "A ACL precisa liberar a porta 443 também na entrada da subnet, já que a resposta vem dessa porta.", explicacao: "A resposta sai da porta 443 do servidor, mas chega na porta de origem que o cliente usou, uma porta efêmera alta. É ela que a regra de entrada precisa liberar." },
-        { texto: "A resposta volta numa porta efêmera do cliente, sem regra de entrada.", correta: true, explicacao: "Sem estado, o filtro não reconhece a resposta como parte de uma conexão que saiu. Cada sentido precisa da sua regra, e a volta chega nas portas efêmeras altas." },
+        { texto: "A ACL sem estado precisa de regra de entrada para as portas efêmeras da resposta.", correta: true, explicacao: "Sem estado, o filtro não reconhece a resposta como parte de uma conexão que saiu. Cada sentido precisa da sua regra, e a volta chega nas portas efêmeras altas." },
         { texto: "A API externa está bloqueando o IP privado da aplicação.", explicacao: "A API nem vê o IP privado: a saída passa por NAT. E um bloqueio do lado de lá apareceria igual com ou sem ACL." },
       ],
     },
@@ -364,7 +364,7 @@ O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “
       alternativas: [
         { texto: "O roteador está com o firewall ligado e precisa ser desligado para o redirecionamento funcionar.", explicacao: "Mesmo sem firewall, a conexão de fora não chegaria ao seu roteador. O bloqueio está antes dele." },
         { texto: "O ifconfig.me mostra o IP do servidor dele, não o seu.", explicacao: "Ele mostra o IP de origem que viu, ou seja, o IP público pelo qual você sai." },
-        { texto: "CGNAT: a conexão de fora morre no NAT da operadora.", correta: true, explicacao: "100.64.0.0/10 é a faixa do CGNAT. O IP público é da operadora, compartilhado, e você não controla o redirecionamento nele." },
+        { texto: "Há CGNAT: o 100.72.14.3 é da operadora, e a conexão de fora morre no NAT dela.", correta: true, explicacao: "100.64.0.0/10 é a faixa do CGNAT. O IP público é da operadora, compartilhado, e você não controla o redirecionamento nele." },
       ],
     },
   ]}

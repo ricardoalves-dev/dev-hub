@@ -292,7 +292,7 @@ Passar no `verificar` sem saber dizer em que camada estava o problema é o equiv
       enunciado: "O cliente recebe 502 de um proxy. Do seu notebook, curl direto na aplicação responde 200. O que falta para descartar o trecho proxy → aplicação?",
       alternativas: [
         { texto: "Nada: se a aplicação responde do seu notebook, o problema só pode estar no cliente.", explicacao: "O seu notebook não é o proxy. O 502 diz que foi o proxy que não conseguiu resposta." },
-        { texto: "Rodar o roteiro de dentro do proxy, contra o endereço e a porta do upstream que estão na configuração dele.", correta: true, explicacao: "Cada salto tem o seu ponto de vista. O teste que importa é o do proxy até o upstream configurado, com o mesmo nome e a mesma porta." },
+        { texto: "Rodar o roteiro de dentro do proxy, contra o upstream configurado nele.", correta: true, explicacao: "Cada salto tem o seu ponto de vista. O teste que importa é o do proxy até o upstream configurado, com o mesmo nome e a mesma porta." },
         { texto: "Reiniciar o proxy e ver se o 502 some.", explicacao: "Reiniciar não prova nada e pode apagar a evidência. Se o defeito é de configuração, ele volta." },
       ],
     },
