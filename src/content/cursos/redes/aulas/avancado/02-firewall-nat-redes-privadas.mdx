@@ -22,7 +22,7 @@ As três vêm do mesmo buraco: imaginar a rede como um fio direto entre duas má
 
 ### IP privado, IP público
 
-Na [aula de IP e portas](../../basico/ip-portas-localhost/) você viu que algumas faixas são **privadas**. Elas estão reservadas na RFC 1918 e nenhum roteador da internet as encaminha:
+Na [aula de IP e portas](../../basico/ip-portas-localhost/) você viu que algumas faixas são **privadas**. As três primeiras da tabela estão reservadas na RFC 1918; a quarta é o espaço compartilhado do CGNAT, reservado na RFC 6598. Nenhum roteador da internet pública encaminha essas faixas:
 
 | Faixa | Onde você encontra |
 |---|---|
@@ -312,7 +312,7 @@ O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “
 
 ## Resumo
 
-- **IPs privados** (`10/8`, `172.16/12`, `192.168/16`, e o `100.64/10` do CGNAT) não são roteados na internet. Muitas máquinas saem por poucos **IPs públicos**.
+- Os **IPs privados** da RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) e o espaço compartilhado do CGNAT (`100.64/10`, RFC 6598) não são roteados na internet. Muitas máquinas saem por poucos **IPs públicos**.
 - O **NAT de origem** troca o IP (e, no PAT, a porta) na saída; o **NAT de destino** (redirecionamento de porta, `docker run -p`) troca o destino na entrada. A tabela de **conntrack** desfaz a tradução na volta, e suas entradas expiram com ociosidade.
 - De fora, só se alcança a máquina de dentro com **DNAT e firewall liberado**. Atrás de CGNAT, abrir porta no roteador não basta.
 - Um firewall **com estado** deixa voltar as respostas sozinho; um **sem estado** (como as network ACLs da AWS) precisa de regra para a volta. `DROP` dá timeout, `REJECT` dá recusa.
@@ -338,8 +338,8 @@ O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “
       enunciado: "Um servidor de produção não responde ao ping, mas o monitoramento externo diz que o endpoint HTTPS está respondendo 200. Qual é a explicação mais provável?",
       alternativas: [
         { texto: "O monitoramento está usando um cache e o servidor caiu.", explicacao: "Possível em teoria, mas o primeiro suspeito, e o mais comum, é o ICMP filtrado. Teste a porta você mesmo com nc ou curl." },
-        { texto: "O servidor está sobrecarregado e descarta só os pacotes de ping.", explicacao: "Um servidor sobrecarregado a ponto de perder pacotes perderia também os do HTTPS." },
-        { texto: "O ICMP está bloqueado no caminho (security group, firewall do host); o ping não diz nada sobre a porta 443.", correta: true, explicacao: "Ping e HTTPS são tráfegos diferentes, e é comum bloquear só o ICMP. O teste de aplicação é a conexão na porta." },
+        { texto: "O ICMP está filtrado no caminho; o ping não testa a porta 443.", correta: true, explicacao: "Ping e HTTPS são tráfegos diferentes, e é comum bloquear só o ICMP (security group, firewall do host). O teste de aplicação é a conexão na porta." },
+        { texto: "O servidor está sobrecarregado e descarta primeiro os pacotes de ping, que têm prioridade mais baixa que o HTTPS.", explicacao: "Um servidor sobrecarregado a ponto de perder pacotes perderia também os do HTTPS." },
       ],
     },
     {
@@ -354,17 +354,17 @@ O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “
     {
       enunciado: "Uma subnet tem uma network ACL sem estado que libera saída para a porta 443 e nada mais. As chamadas da aplicação para uma API externa dão timeout. Por quê?",
       alternativas: [
-        { texto: "A ACL precisa liberar a porta 443 na entrada da subnet.", explicacao: "A resposta não chega na porta 443 da sua máquina, e sim na porta de origem que o cliente usou." },
-        { texto: "As respostas voltam para portas efêmeras altas do cliente, e uma ACL sem estado precisa de uma regra de entrada para elas.", correta: true, explicacao: "Sem estado, o filtro não reconhece a resposta como parte de uma conexão que saiu. Cada sentido precisa da sua regra." },
+        { texto: "A ACL precisa liberar a porta 443 também na entrada da subnet, já que a resposta vem dessa porta.", explicacao: "A resposta sai da porta 443 do servidor, mas chega na porta de origem que o cliente usou, uma porta efêmera alta. É ela que a regra de entrada precisa liberar." },
+        { texto: "A resposta volta numa porta efêmera do cliente, sem regra de entrada.", correta: true, explicacao: "Sem estado, o filtro não reconhece a resposta como parte de uma conexão que saiu. Cada sentido precisa da sua regra, e a volta chega nas portas efêmeras altas." },
         { texto: "A API externa está bloqueando o IP privado da aplicação.", explicacao: "A API nem vê o IP privado: a saída passa por NAT. E um bloqueio do lado de lá apareceria igual com ou sem ACL." },
       ],
     },
     {
-      enunciado: "O roteador de casa mostra como IP da internet 100.72.14.3, mas o ifconfig.me responde 177.10.20.30. Um redirecionamento de porta no roteador não funciona de fora. Qual é a causa?",
+      enunciado: "O roteador de casa mostra como IP da internet 100.72.14.3, mas o ifconfig.me responde 198.51.100.77. Um redirecionamento de porta no roteador não funciona de fora. Qual é a causa?",
       alternativas: [
-        { texto: "O roteador está com o firewall ligado e precisa ser desligado.", explicacao: "Mesmo sem firewall, a conexão de fora não chegaria ao seu roteador. O bloqueio está antes dele." },
+        { texto: "O roteador está com o firewall ligado e precisa ser desligado para o redirecionamento funcionar.", explicacao: "Mesmo sem firewall, a conexão de fora não chegaria ao seu roteador. O bloqueio está antes dele." },
         { texto: "O ifconfig.me mostra o IP do servidor dele, não o seu.", explicacao: "Ele mostra o IP de origem que viu, ou seja, o IP público pelo qual você sai." },
-        { texto: "A conexão está atrás de CGNAT: o 100.72.x.x é da rede da operadora, e a conexão de fora morre no NAT dela.", correta: true, explicacao: "100.64.0.0/10 é a faixa do CGNAT. O IP público é da operadora, compartilhado, e você não controla o redirecionamento nele." },
+        { texto: "CGNAT: a conexão de fora morre no NAT da operadora.", correta: true, explicacao: "100.64.0.0/10 é a faixa do CGNAT. O IP público é da operadora, compartilhado, e você não controla o redirecionamento nele." },
       ],
     },
   ]}

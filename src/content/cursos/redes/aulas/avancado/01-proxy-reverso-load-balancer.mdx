@@ -66,14 +66,14 @@ Quando o proxy não consegue uma resposta válida do upstream, ele mesmo escreve
 |---|---|---|---|
 | `502 Bad Gateway` | O proxy | Ele **não recebeu uma resposta válida**: o upstream recusou a conexão, fechou ou resetou antes de responder, mandou algo que não é HTTP, ou o TLS até ele falhou | `connect() failed (111: Connection refused)`, `upstream prematurely closed connection`, `no live upstreams` |
 | `504 Gateway Timeout` | O proxy | O upstream **não respondeu a tempo**: a conexão não abriu dentro do *connect timeout*, ou abriu e a resposta não veio dentro do *read timeout* | `upstream timed out (110: Operation timed out)` |
-| `503 Service Unavailable` | A aplicação ou o balanceador | O serviço está **indisponível de propósito ou sem capacidade**: a aplicação está em manutenção ou sobrecarregada (pode vir com `Retry-After`), ou o balanceador não tem nenhum upstream saudável | Depende de quem gerou |
+| `503 Service Unavailable` | A aplicação ou o balanceador | O serviço está **indisponível de propósito ou sem capacidade**: a aplicação está em manutenção ou sobrecarregada (pode vir com `Retry-After`), ou o balanceador não tem nenhum upstream disponível | Depende de quem gerou |
 
 Alguns detalhes que separam quem entende de quem repete:
 
 - **“502 é do proxy” quer dizer “é de quem estava fazendo papel de gateway”.** Se a sua API chama o serviço de pagamentos e repassa a falha dele como `502`, ela é o gateway daquela vez. O header `Server` e o corpo da resposta (a página padrão do nginx, o JSON do balanceador da nuvem) costumam dizer quem escreveu o erro.
 - **No `504`, a aplicação pode ter terminado com sucesso.** O proxy desiste depois do `read timeout` e devolve `504`; a aplicação, que não sabe disso, termina o trabalho e registra `200` no log dela. É o caso do incidente lá de cima: os dois logs estão certos, cada um sobre a sua conexão.
 - **`502` esporádico com keep-alive é clássico.** O proxy guarda conexões abertas com o upstream para reaproveitar. Se a aplicação fecha uma conexão ociosa no mesmo instante em que o proxy a reutiliza, a requisição encontra a conexão fechada e vira `502`. A regra é que o tempo de keep-alive ocioso da aplicação seja **maior** que o do proxy, para que quem feche primeiro seja sempre o proxy.
-- **Os balanceadores de nuvem têm nomes e páginas próprios**, mas a lógica é a mesma. O AWS ALB, por exemplo, devolve `503` quando não há nenhum *target* registrado ou saudável; o nginx, nesse caso, devolve `502` com `no live upstreams` no log. Leia a documentação de erros do balanceador que você usa.
+- **Os balanceadores de nuvem têm nomes e páginas próprios**, mas a lógica é a mesma. O AWS ALB, por exemplo, devolve `503` quando o *target group* não tem nenhum *target* registrado (e, se todos estão registrados mas falhando no health check, ele “falha aberto” e manda tráfego para todos assim mesmo); o nginx, sem nenhum upstream disponível, devolve `502` com `no live upstreams` no log. Leia a documentação de erros do balanceador que você usa.
 
 ### De onde veio a requisição: `X-Forwarded-For`
 
@@ -118,7 +118,7 @@ Em nenhum dos três casos o setor disse algo errado para o visitante: quem falou
  RST: ninguém escuta (refused)           502
  conexão fechada antes da resposta       502
  resposta que não é HTTP                 502
- nenhum upstream saudável                502 no nginx (503 em alguns balanceadores)
+ nenhum upstream disponível              502 no nginx (503 no ALB sem targets)
  conexão não abre a tempo                504
  resposta não chega no read timeout      504
 ```
@@ -239,14 +239,14 @@ A conexão que a aplicação recebeu veio de `172.19.0.4`, o IP do **proxy**. O 
 ### 4. O `X-Forwarded-For` inventado
 
 ```bash
-curl -s -H 'X-Forwarded-For: 6.6.6.6' http://proxy/ | tail -1
+curl -s -H 'X-Forwarded-For: 192.0.2.66' http://proxy/ | tail -1
 ```
 
 ```text
-X-Forwarded-For: 6.6.6.6, 172.19.0.5
+X-Forwarded-For: 192.0.2.66, 172.19.0.5
 ```
 
-O cliente mandou `6.6.6.6` e o proxy **acrescentou** o IP real à direita. Uma aplicação que lê o primeiro IP da lista acredita que a requisição veio de `6.6.6.6`. A aplicação recebeu a conexão do nginx, que é confiável, então o último IP da lista, o que o nginx escreveu, vale: o cliente é `172.19.0.5`. Se houvesse outro proxy seu antes do nginx, o IP dele estaria nessa posição, e você o pularia para chegar ao cliente.
+O cliente mandou `192.0.2.66` e o proxy **acrescentou** o IP real à direita. Uma aplicação que lê o primeiro IP da lista acredita que a requisição veio de `192.0.2.66`. A aplicação recebeu a conexão do nginx, que é confiável, então o último IP da lista, o que o nginx escreveu, vale: o cliente é `172.19.0.5`. Se houvesse outro proxy seu antes do nginx, o IP dele estaria nessa posição, e você o pularia para chegar ao cliente.
 
 ### 5. `502`: o upstream fechou sem responder
 
@@ -402,8 +402,8 @@ O [laboratório](../../projeto/) tem chamados com um proxy no caminho. Antes de 
     {
       enunciado: "Os usuários recebem 504 numa rota de relatório. Os logs da API mostram essas mesmas requisições terminando com 200 em cerca de 45 s. O que explica os dois registros?",
       alternativas: [
-        { texto: "A API mandou 504 e depois registrou 200 por um erro no logger.", explicacao: "Nada indica erro no log. O 504 nem foi escrito pela API." },
-        { texto: "O proxy tem um read timeout menor que 45 s: desistiu e devolveu 504, enquanto a API terminou o trabalho e respondeu para uma conexão já abandonada.", correta: true, explicacao: "São duas conexões. O proxy fala com o cliente; a API, com o proxy. Cada log está certo sobre a sua conexão." },
+        { texto: "A API respondeu 504 ao cliente e, por um erro no logger, registrou 200 no próprio log.", explicacao: "Nada indica erro no log. O 504 nem foi escrito pela API." },
+        { texto: "O read timeout do proxy é menor que 45 s: ele desistiu antes de a API terminar.", correta: true, explicacao: "São duas conexões. O proxy fala com o cliente; a API, com o proxy. Cada log está certo sobre a sua conexão." },
         { texto: "A conexão TCP entre cliente e proxy foi recusada depois de 45 s.", explicacao: "Recusa chega na hora, com RST, e não vira 504. O 504 é timeout do upstream." },
         { texto: "O certificado do proxy expirou no meio da requisição.", explicacao: "Um certificado inválido falha no handshake, antes de qualquer status HTTP." },
       ],
@@ -411,17 +411,17 @@ O [laboratório](../../projeto/) tem chamados com um proxy no caminho. Antes de 
     {
       enunciado: "O log do nginx mostra connect() failed (111: Connection refused) while connecting to upstream, e o cliente recebe 502. Qual é o próximo passo mais útil?",
       alternativas: [
-        { texto: "Aumentar o proxy_read_timeout, porque a API está lenta.", explicacao: "Recusa não é lentidão: a conexão nem abriu. Mais tempo de leitura não muda nada." },
+        { texto: "Aumentar o proxy_read_timeout, porque a API está lenta demais para responder dentro do prazo.", explicacao: "Recusa não é lentidão: a conexão nem abriu. Mais tempo de leitura não muda nada." },
+        { texto: "Testar, de dentro do proxy, o endereço e a porta que aparecem no log.", correta: true, explicacao: "Recusa quer dizer que o pacote chegou e ninguém escuta ali: processo morto, porta diferente, bind só no 127.0.0.1 ou upstream configurado errado. Compare com onde a API realmente escuta." },
         { texto: "Procurar a exceção no log da API, que devolveu 502.", explicacao: "A API não chegou a receber a requisição: a conexão até ela foi recusada." },
-        { texto: "Testar, de dentro do proxy, o endereço e a porta do upstream que estão no log, e comparar com onde a API realmente escuta.", correta: true, explicacao: "Recusa quer dizer que o pacote chegou e ninguém escuta ali: processo morto, porta diferente, bind só no 127.0.0.1 ou upstream configurado errado." },
       ],
     },
     {
-      enunciado: "Uma requisição chega à aplicação com X-Forwarded-For: 10.1.1.1, 198.51.100.20, 203.0.113.5. O único proxy da empresa é o balanceador 203.0.113.5. Qual IP deve ser tratado como o cliente?",
+      enunciado: "Uma requisição chega à aplicação numa conexão vinda de 203.0.113.5, o único balanceador da empresa, com X-Forwarded-For: 10.1.1.1, 198.51.100.20. Qual IP deve ser tratado como o cliente?",
       alternativas: [
-        { texto: "10.1.1.1, o primeiro da lista.", explicacao: "O primeiro é o que o cliente mandou. Qualquer um pode colocar um IP privado ali para parecer interno." },
-        { texto: "198.51.100.20, o primeiro IP, da direita para a esquerda, que não é um proxy seu.", correta: true, explicacao: "Pulando o balanceador (203.0.113.5), sobra 198.51.100.20, que foi quem conectou no balanceador. Tudo à esquerda dele pode ser inventado." },
-        { texto: "203.0.113.5, o último da lista.", explicacao: "Esse é o seu próprio balanceador. Ele não é o cliente." },
+        { texto: "10.1.1.1, o primeiro da lista, que identifica o cliente original da requisição.", explicacao: "O primeiro é o que o cliente mandou no header. Qualquer um pode colocar um IP privado ali para parecer interno." },
+        { texto: "203.0.113.5, o IP da conexão que chegou à aplicação.", explicacao: "Esse é o seu próprio balanceador, que fez a conexão. Ele não é o cliente." },
+        { texto: "198.51.100.20, o último da lista.", correta: true, explicacao: "O balanceador é confiável e acrescentou à direita o IP de quem conectou nele: 198.51.100.20. Tudo à esquerda disso veio do cliente e pode ser inventado." },
         { texto: "Nenhum: o X-Forwarded-For nunca é confiável.", explicacao: "A parte escrita pelos seus proxies é confiável. O que não se pode é acreditar no que veio antes deles." },
       ],
     },

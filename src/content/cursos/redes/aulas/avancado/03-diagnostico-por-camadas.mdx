@@ -193,7 +193,7 @@ Linha a linha:
 
 1. Parou no **DNS**: o nome não existe (saída `6`). No Docker Desktop, um nome desconhecido pode levar alguns segundos para dar erro, porque o DNS do Docker repassa a pergunta ao resolvedor da sua máquina antes de desistir.
 2. O DNS resolveu, parou no **TCP**: recusa (saída `7`), ninguém escuta na `9000`.
-3. DNS e TCP funcionaram, parou no **TLS**. O `--connect-to` mandou o `curl` conectar no `example.com` pedindo, no SNI, um nome para o qual aquele servidor não tem certificado: ele encerrou o handshake.
+3. DNS e TCP funcionaram, parou no **TLS**. O `--connect-to` mandou o `curl` conectar no `example.com` pedindo, no SNI, um nome para o qual aquele servidor não tem certificado. Este servidor (uma CDN) encerrou o handshake com um alerta; outro servidor poderia mandar um certificado padrão, e o erro seria de nome que não confere (saída `60`). Nos dois casos, o degrau que falhou é o TLS.
 4. Tudo funcionou até o **HTTP**, e o servidor respondeu `500`. Sem TLS, o `tls` fica em `0` mesmo dando certo: leia o zero junto com o esquema da URL.
 5. Tudo verde, com TLS.
 
@@ -274,8 +274,8 @@ Passar no `verificar` sem saber dizer em que camada estava o problema é o equiv
       enunciado: "De dentro do container que reclama, getent hosts estoque devolve o IP esperado e nc -zv estoque 8080 dá succeeded. O que já está descartado?",
       alternativas: [
         { texto: "Um defeito na aplicação do estoque.", explicacao: "A conexão abrir não diz nada sobre o que a aplicação responde. Isso se testa nos degraus de HTTP e aplicação." },
-        { texto: "Um problema de resolução de nome ou de conexão nesse caminho: DNS errado, processo fora do ar, porta errada, firewall descartando.", correta: true, explicacao: "Os dois primeiros degraus estão provados, do ponto de vista certo. A investigação continua do TLS (se houver) para cima." },
-        { texto: "Qualquer problema de rede, inclusive num proxy que esteja entre os dois.", explicacao: "Só o caminho testado está descartado. Se houver um proxy, o trecho dele até o upstream precisa do próprio roteiro." },
+        { texto: "Falha de DNS ou de conexão TCP nesse caminho.", correta: true, explicacao: "Os dois primeiros degraus estão provados, do ponto de vista certo: DNS errado, processo fora do ar, porta errada e firewall descartando saem da lista. A investigação continua do TLS (se houver) para cima." },
+        { texto: "Qualquer problema de rede, inclusive num proxy que esteja no caminho entre os dois serviços.", explicacao: "Só o caminho testado está descartado. Se houver um proxy, o trecho dele até o upstream precisa do próprio roteiro." },
         { texto: "Nada: sem tcpdump não dá para descartar nenhuma camada.", explicacao: "Cada degrau tem um comando que o prova. Pacotes são para quando os comandos não explicam o que está acontecendo." },
       ],
     },
@@ -291,7 +291,7 @@ Passar no `verificar` sem saber dizer em que camada estava o problema é o equiv
     {
       enunciado: "O cliente recebe 502 de um proxy. Do seu notebook, curl direto na aplicação responde 200. O que falta para descartar o trecho proxy → aplicação?",
       alternativas: [
-        { texto: "Nada: se a aplicação responde, o problema é o cliente.", explicacao: "O seu notebook não é o proxy. O 502 diz que foi o proxy que não conseguiu resposta." },
+        { texto: "Nada: se a aplicação responde do seu notebook, o problema só pode estar no cliente.", explicacao: "O seu notebook não é o proxy. O 502 diz que foi o proxy que não conseguiu resposta." },
         { texto: "Rodar o roteiro de dentro do proxy, contra o endereço e a porta do upstream que estão na configuração dele.", correta: true, explicacao: "Cada salto tem o seu ponto de vista. O teste que importa é o do proxy até o upstream configurado, com o mesmo nome e a mesma porta." },
         { texto: "Reiniciar o proxy e ver se o 502 some.", explicacao: "Reiniciar não prova nada e pode apagar a evidência. Se o defeito é de configuração, ele volta." },
       ],
