@@ -7,10 +7,10 @@ const PREFIXO_GHCR = "ghcr.io/ricardoalves-dev/";
 /** Padrões (regex, sem diferenciar maiúsculas) que não podem aparecer nos arquivos do aluno. */
 export const PALAVRAS_PROIBIDAS: string[] = [
   "defeito",
-  "\bbug\b",
+  "\\bbug\\b",
   "errad",
   "corrigir_",
-  "127.0.0.1",
+  "127\\.0\\.0\\.1",
   "gabarito",
   "resposta",
 ];

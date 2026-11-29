@@ -113,3 +113,17 @@ describe.skipIf(!existsSync(workflow))("workflow dos laboratórios", () => {
     expect(await readFile(workflow, "utf8")).toContain("linux/amd64,linux/arm64");
   });
 });
+
+describe("PALAVRAS_PROIBIDAS", () => {
+  const padroes = PALAVRAS_PROIBIDAS.map((p) => new RegExp(p, "i"));
+  const casa = (t: string) => padroes.some((p) => p.test(t));
+
+  it("casa 'bug' como palavra e o IP de loopback", () => {
+    expect(casa("há um bug aqui")).toBe(true);
+    expect(casa("127.0.0.1")).toBe(true);
+  });
+  it("não casa 'debug' nem IP com pontos trocados", () => {
+    expect(casa("debug")).toBe(false);
+    expect(casa("127a0b0c1")).toBe(false);
+  });
+});
