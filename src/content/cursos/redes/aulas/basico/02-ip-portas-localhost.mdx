@@ -1,0 +1,292 @@
+---
+titulo: "IP, portas, localhost e 0.0.0.0"
+resumo: "Por que a API responde no seu notebook e não responde para o colega, para outro container ou pela porta publicada: interfaces, endereço de escuta, portas e o localhost de cada container."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “na minha máquina funciona”
+
+Três versões da mesma frase:
+
+- Você sobe a API e o `curl http://localhost:3000` responde. O colega, na mesma rede, tenta `http://192.168.0.15:3000` e recebe recusa de conexão.
+- Você coloca a API num container, publica a porta com `-p 127.0.0.1:3000:3000`, e o `curl` da sua máquina devolve `Empty reply from server` ou `Connection reset by peer`. Dentro do container, o mesmo `curl localhost:3000` funciona.
+- A API, já num container, tenta falar com o Postgres em `localhost:5432` e recebe `ECONNREFUSED`, embora o banco esteja rodando “ali do lado”.
+
+Nos três casos o código está certo. O que muda é **em qual endereço o servidor escuta** e **qual máquina o cliente acha que está chamando**.
+
+## O conceito: interfaces, endereço de escuta e portas
+
+### Uma máquina tem vários IPs
+
+Um endereço IP não identifica uma máquina; identifica uma **interface de rede** dela. O seu notebook tem pelo menos duas:
+
+- **loopback** (`lo`): `127.0.0.1` em IPv4 e `::1` em IPv6. É uma interface virtual que só existe dentro da própria máquina. O nome `localhost` aponta para ela. Pacotes enviados para `127.0.0.1` nunca saem do computador.
+- a interface da rede de verdade (Wi-Fi, cabo, ou a `eth0` de um container), com um IP como `192.168.0.15` ou `172.19.0.2`, que outras máquinas conseguem alcançar.
+
+Faixas como `192.168.x.x`, `10.x.x.x` e `172.16.x.x` a `172.31.x.x` são **privadas**: valem só dentro de uma rede local e não são roteadas na internet. IP público, NAT e firewall são assunto do nível avançado.
+
+### A porta identifica o processo
+
+O IP leva o pacote até a máquina; a **porta** (um número de 0 a 65535 no cabeçalho TCP ou UDP) diz para qual processo entregar. Algumas são convenção: `80` para HTTP, `443` para HTTPS, `5432` para Postgres, `53` para DNS. Só **um** processo por vez pode escutar numa combinação de endereço, porta e protocolo; o segundo recebe `EADDRINUSE` (“address already in use”).
+
+### O endereço de escuta decide quem alcança o servidor
+
+Quando um servidor faz `listen`, ele escolhe **em que endereço** aceita conexões:
+
+| Escuta em | Quem consegue conectar |
+|---|---|
+| `127.0.0.1:3000` (ou `localhost:3000`) | Só processos da **mesma máquina** (ou do mesmo container), pela loopback |
+| `192.168.0.15:3000` | Quem chegar por aquela interface específica |
+| `0.0.0.0:3000` | Qualquer um, por **qualquer interface** IPv4 da máquina |
+| `[::]:3000` | Qualquer interface IPv6 (e, na maioria dos sistemas, IPv4 também) |
+
+`0.0.0.0` não é um endereço que você chama: é o jeito de o servidor dizer “todas as interfaces”. Do lado do cliente, use `localhost` ou o IP de verdade.
+
+Cada framework tem o seu padrão, e vários escolhem a loopback por segurança: o `flask run` e o `manage.py runserver` do Django escutam em `127.0.0.1`, o dev server do Vite em `localhost` (é preciso `--host` para abrir). O `app.listen(3000)` do Express, sem endereço, escuta em todas as interfaces. Na dúvida, não adivinhe: pergunte ao sistema operacional, com `ss -ltn` (Linux e containers), `netstat -an` (Windows) ou `lsof -iTCP -sTCP:LISTEN` (macOS).
+
+### E o container nisso tudo
+
+Cada container tem a **própria pilha de rede**: a própria loopback, a própria `eth0` e o próprio `127.0.0.1`. O `localhost` de dentro do container é o container, não a sua máquina e não o container vizinho. Você viu isso no curso de Docker, na aula de [networks](../../../docker/medio/networks/); aqui vem o porquê.
+
+O `-p 127.0.0.1:8000:8000` liga a porta `8000` da loopback da sua máquina à porta `8000` **da `eth0` do container**. O tráfego chega ao container pela interface de rede dele, não pela loopback. Se o processo lá dentro escuta só em `127.0.0.1`, não há ninguém na `eth0` para atender.
+
+<Callout tipo="atencao">
+O `-p 8000:8000`, sem o IP na frente, publica a porta em **todas** as interfaces da sua máquina: qualquer pessoa na mesma rede Wi-Fi alcança o serviço. É o `0.0.0.0` do lado do host. Por isso o curso de Docker sempre usou `-p 127.0.0.1:...`.
+</Callout>
+
+## A analogia: o ramal e a portaria
+
+Pense num prédio comercial. O **ramal interno** (a loopback) só funciona de dentro do prédio: quem liga do lado de fora não tem como discar um ramal. A **portaria** (a interface de rede) é por onde chegam as visitas. Cada sala tem um número (a porta).
+
+Escutar em `127.0.0.1` é atender só o ramal: a sala está ocupada, mas a portaria diz “não tem ninguém aí” para quem vem de fora. Escutar em `0.0.0.0` é atender pelo ramal e pela portaria. E cada container é um prédio separado, com o próprio ramal: discar “ramal 5432” de dentro do prédio da API nunca toca no prédio do banco.
+
+## O diagrama: quem alcança quem
+
+```text
+ sua máquina                     container "web" (rede aula-redes)
+┌───────────────────────┐       ┌──────────────────────────────────────┐
+│ lo 127.0.0.1          │  -p   │ eth0 172.19.0.2 ◀── outros containers│
+│   :8000 ──────────────┼──────▶│   :8000                              │
+│                       │       │                                      │
+│ Wi-Fi 192.168.0.15    │       │ lo 127.0.0.1                         │
+└───────────────────────┘       │   :8000  ◀── só o próprio container  │
+                                └──────────────────────────────────────┘
+
+ servidor escuta em 127.0.0.1:8000 → só a lo do container atende
+ servidor escuta em 0.0.0.0:8000   → a lo e a eth0 atendem: -p e vizinhos funcionam
+```
+
+## Na prática: o mesmo servidor, dois endereços de escuta
+
+Vamos subir um servidor HTTP mínimo (o `http.server` do Python, que já vem no kit) numa rede Docker e testá-lo de três lugares: de dentro dele, de outro container e da sua máquina.
+
+### 1. Uma rede e um servidor que escuta só na loopback
+
+```bash
+docker network create aula-redes
+
+docker run -d --name web --network aula-redes -p 127.0.0.1:8000:8000 \
+  nicolaka/netshoot:v0.16 python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+Pergunte ao container onde ele escuta:
+
+```bash
+docker exec web ss -ltn
+```
+
+```text
+State  Recv-Q Send-Q Local Address:Port  Peer Address:Port
+LISTEN 0      5          127.0.0.1:8000       0.0.0.0:*
+LISTEN 0      4096      127.0.0.11:36213      0.0.0.0:*
+```
+
+O `-l` lista só os sockets em escuta, o `-t` só TCP e o `-n` mostra números em vez de nomes. A coluna que importa é **Local Address:Port**: `127.0.0.1:8000`, só a loopback. A segunda linha (`127.0.0.11`, numa porta alta que varia) é o DNS interno do Docker, assunto da próxima aula.
+
+### 2. Teste dos três lugares
+
+De dentro do próprio container, funciona:
+
+```bash
+docker exec web curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8000/
+```
+
+```text
+200
+```
+
+De outro container na mesma rede, não:
+
+```bash
+docker run --rm --network aula-redes nicolaka/netshoot:v0.16 curl -sS http://web:8000/
+```
+
+```text
+curl: (7) Failed to connect to web:8000 after 0 ms: Could not connect to server
+```
+
+O nome `web` resolveu para a `eth0` do container, e nessa interface ninguém escuta na `8000`: recusa imediata.
+
+Da sua máquina, pela porta publicada, também não:
+
+```bash
+curl -sS http://localhost:8000/
+```
+
+<Callout tipo="dica">
+No Windows PowerShell, `curl` é um apelido do `Invoke-WebRequest`. Para usar o curl de verdade, que já vem no Windows 10 e 11, digite `curl.exe`. No Git Bash, `curl` já é o curl.
+</Callout>
+
+No Docker Desktop (Windows e macOS), a saída típica é `curl: (52) Empty reply from server`; no Linux, costuma ser `Connection reset by peer`. A diferença é só de quem fecha a conexão: em ambos os casos o Docker aceitou na sua máquina e não achou ninguém na `eth0` do container. A porta está publicada (`docker port web` mostra `8000/tcp -> 127.0.0.1:8000`), mas publicar não adianta se o processo não escuta na interface por onde o tráfego chega.
+
+### 3. O mesmo servidor em `0.0.0.0`
+
+```bash
+docker rm -f web
+
+docker run -d --name web --network aula-redes -p 127.0.0.1:8000:8000 \
+  nicolaka/netshoot:v0.16 python3 -m http.server 8000 --bind 0.0.0.0
+
+docker exec web ss -ltn
+```
+
+```text
+State  Recv-Q Send-Q Local Address:Port  Peer Address:Port
+LISTEN 0      4096      127.0.0.11:40509      0.0.0.0:*
+LISTEN 0      5            0.0.0.0:8000       0.0.0.0:*
+```
+
+Agora a escuta é em `0.0.0.0:8000`. Repita os testes:
+
+```bash
+docker run --rm --network aula-redes nicolaka/netshoot:v0.16 \
+  curl -sS -o /dev/null -w "%{http_code} %{remote_ip}\n" http://web:8000/
+```
+
+```text
+200 172.19.0.2
+```
+
+E da sua máquina (o `-I` pede só os headers):
+
+```bash
+curl -sS -I http://localhost:8000/
+```
+
+```text
+HTTP/1.0 200 OK
+Server: SimpleHTTP/0.6 Python/3.14.5
+Content-type: text/html; charset=utf-8
+```
+
+O vizinho chega pela `eth0` (`172.19.0.2`, o IP varia) e a sua máquina chega pela porta publicada.
+
+### 4. O `localhost` de cada um
+
+Com o servidor ainda de pé e funcionando, rode um container novo e peça `localhost:8000`:
+
+```bash
+docker run --rm --network aula-redes nicolaka/netshoot:v0.16 curl -sS http://localhost:8000/
+```
+
+```text
+curl: (7) Failed to connect to localhost:8000 after 0 ms: Could not connect to server
+```
+
+O `localhost` desse container novo é ele mesmo, e nele não há servidor nenhum. Veja as interfaces do `web`:
+
+```bash
+docker exec web ip -4 addr
+```
+
+```text
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 ...
+    inet 127.0.0.1/8 scope host lo
+2: eth0@if683: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 ...
+    inet 172.19.0.2/16 brd 172.19.255.255 scope global eth0
+```
+
+Duas interfaces, dois endereços: cada container tem a sua loopback, isolada de todas as outras.
+
+<Callout tipo="dica">
+O `localhost` pode resolver primeiro para `::1` (IPv6). Um servidor que escuta só em `127.0.0.1` e um cliente que tenta `localhost` por IPv6 dão recusa sem nenhum container envolvido. No Node.js 17 a 19 isso era comum; as versões atuais tentam os dois endereços, mas outros clientes ainda tropeçam nisso. Quando o `ss` mostra `127.0.0.1` e o cliente usa `localhost`, teste com `127.0.0.1` explícito para descartar essa hipótese.
+</Callout>
+
+### 5. Limpe
+
+```bash
+docker rm -f web
+docker network rm aula-redes
+```
+
+### No seu projeto
+
+- Num container, a aplicação deve escutar em `0.0.0.0` (ou `::`). Quem limita o acesso é o `-p 127.0.0.1:...` e a rede Docker, não o endereço de escuta.
+- Para falar com outro container, use o **nome** dele na rede, nunca `localhost`.
+- Para falar com algo que roda na sua máquina fora do Docker, use `host.docker.internal`.
+
+O [laboratório](../../projeto/) tem chamados em que a primeira pergunta a fazer é exatamente esta: em que endereço e porta o serviço escuta, visto de dentro dele?
+
+## Resumo
+
+- Um IP identifica uma **interface**, não uma máquina. A loopback (`127.0.0.1`, `::1`, `localhost`) só existe dentro da própria máquina ou container.
+- A **porta** identifica o processo. Só um processo escuta em cada combinação de endereço, porta e protocolo.
+- Escutar em `127.0.0.1` aceita só conexões locais; em `0.0.0.0`, de todas as interfaces. `0.0.0.0` é endereço de escuta, não de destino.
+- Cada container tem a própria pilha de rede: o `localhost` dele é ele mesmo. O `-p` entrega o tráfego na `eth0` do container, então o processo precisa escutar em `0.0.0.0`.
+- `ss -ltn` (ou `netstat -an`, `lsof`) responde em que endereço e porta algo escuta, em vez de você adivinhar pela configuração.
+
+<NaReuniao
+  frases={[
+    "A porta está publicada, mas o processo escuta em 127.0.0.1 dentro do container; o tráfego do -p chega pela eth0, então ninguém atende.",
+    "Dentro do container, localhost é o próprio container: para chegar no banco, a API tem que usar o nome do serviço na rede.",
+    "Antes de mexer em firewall, roda um ss -ltn no servidor: se ele só escuta na loopback, ninguém de fora vai conseguir conectar.",
+  ]}
+  mitos={[
+    { mito: "localhost dentro do container é a minha máquina.", verdade: "Cada container tem a própria loopback. localhost lá dentro é o próprio container; a sua máquina é host.docker.internal." },
+    { mito: "Se a porta está publicada com -p, o serviço está acessível.", verdade: "O -p só encaminha o tráfego para a eth0 do container. Se o processo escuta em 127.0.0.1, a conexão chega e ninguém atende." },
+    { mito: "Escutar em 0.0.0.0 é inseguro, sempre.", verdade: "Dentro de um container é o necessário. O que expõe o serviço à rede é publicar a porta sem o 127.0.0.1 na frente." },
+  ]}
+/>
+
+<Quiz
+  id="redes/basico/ip-portas-localhost"
+  perguntas={[
+    {
+      enunciado: "A API num container responde a curl localhost:3000 de dentro dele, mas a porta publicada com -p 127.0.0.1:3000:3000 devolve Empty reply from server. O ss -ltn no container mostra 127.0.0.1:3000. O que corrige?",
+      alternativas: [
+        { texto: "Publicar com -p 0.0.0.0:3000:3000 em vez de 127.0.0.1.", explicacao: "Isso muda a escuta do lado da sua máquina e ainda expõe a porta à rede. Dentro do container, o processo continua sem atender a eth0." },
+        { texto: "Fazer a API escutar em 0.0.0.0 dentro do container.", correta: true, explicacao: "O -p entrega o tráfego na eth0 do container. Escutando em 0.0.0.0, o processo passa a atender essa interface." },
+        { texto: "Trocar a porta para uma acima de 1024, que não exige privilégio.", explicacao: "A 3000 já é acima de 1024. O problema é a interface de escuta, não o número da porta." },
+      ],
+    },
+    {
+      enunciado: "A API e o Postgres rodam em containers separados, na mesma rede Docker. A API usa localhost:5432 e recebe ECONNREFUSED. Por quê?",
+      alternativas: [
+        { texto: "O localhost da API é o próprio container da API, onde não há Postgres escutando.", correta: true, explicacao: "Cada container tem a própria loopback. Para alcançar o banco, use o nome do container (ou serviço) na rede, como db:5432." },
+        { texto: "O Postgres não publicou a porta 5432 com -p.", explicacao: "O -p é para a sua máquina alcançar o container. Entre containers da mesma rede, ele não é necessário." },
+        { texto: "O Postgres ainda está iniciando; daqui a pouco a conexão funciona.", explicacao: "Mesmo com o banco pronto, localhost dentro da API nunca chega ao container do banco." },
+      ],
+    },
+    {
+      enunciado: "O que significa um servidor escutando em 0.0.0.0:8080?",
+      alternativas: [
+        { texto: "Que ele está acessível pela internet, em qualquer IP público.", explicacao: "Ele aceita por todas as interfaces da máquina, mas chegar até ela depende de rede, NAT e firewall." },
+        { texto: "Que os clientes devem chamar http://0.0.0.0:8080 para acessá-lo.", explicacao: "0.0.0.0 é endereço de escuta. O cliente usa localhost ou o IP real da máquina." },
+        { texto: "Que ele ainda não recebeu um IP e vai escutar quando a rede subir.", explicacao: "Não é um estado provisório: é a instrução explícita de aceitar em todas as interfaces." },
+        { texto: "Que ele aceita conexões por qualquer interface IPv4 da máquina.", correta: true, explicacao: "Loopback, Wi-Fi, a eth0 de um container: qualquer interface IPv4 serve para chegar nele." },
+      ],
+    },
+    {
+      enunciado: "Dois serviços na mesma máquina tentam escutar em 0.0.0.0:3000. O que acontece com o segundo?",
+      alternativas: [
+        { texto: "Ele divide as conexões com o primeiro, como um balanceador.", explicacao: "Sem configuração especial, o sistema não reparte a porta entre processos diferentes." },
+        { texto: "Ele falha ao iniciar com EADDRINUSE, porque a porta já está ocupada.", correta: true, explicacao: "Só um processo escuta em cada combinação de endereço, porta e protocolo. O segundo recebe “address already in use”." },
+        { texto: "Ele assume a porta e o primeiro para de receber conexões.", explicacao: "O sistema não tira a porta de quem já está escutando: quem chega depois é que falha." },
+      ],
+    },
+  ]}
+/>

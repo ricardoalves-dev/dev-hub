@@ -1,0 +1,270 @@
+---
+titulo: "DNS: de nome a IP"
+resumo: "O que é um domínio, quem responde por ele, os registros A, AAAA e CNAME, TTL e cache, por que a “propagação” é só cache expirando e como o dig mostra cada parte disso."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “ainda está propagando”
+
+O servidor da API mudou de IP ontem à noite. O registro DNS foi atualizado, você testa e funciona. Mas metade dos clientes continua batendo no servidor antigo, o suporte abre chamado e alguém na reunião diz, com toda a calma: “é normal, DNS leva até 48 horas para propagar”.
+
+Ninguém sabe dizer **por que** 48 horas, nem se dá para acelerar, nem por que no seu notebook já funciona e no do cliente não. E, quando o problema é o contrário (um nome que resolve para o IP errado só em um ambiente), a investigação vira tentativa e erro.
+
+## O conceito: um banco de dados distribuído, com cache em todo canto
+
+### O que é um domínio
+
+Um **domínio** é um nome numa árvore. Lido da direita para a esquerda, `api.loja.com.br` é: a raiz (`.`), o domínio de topo `br`, depois `com.br`, depois `loja.com.br` e, dentro dele, o nome `api`. Quem registra `loja.com.br` (num **registrador**, como o Registro.br) ganha o direito de criar quantos nomes quiser abaixo dele: `api`, `www`, `staging.api`, e assim por diante. Cada nome abaixo é um **subdomínio**.
+
+Registrar o domínio e hospedar os registros dele são coisas separadas. O registrador anota **quais servidores** respondem pelo domínio (os registros **NS**), e esses servidores, chamados **autoritativos**, guardam a **zona**: a lista de registros. É comum registrar num lugar e hospedar a zona em outro (Route 53, Cloudflare, o DNS do provedor de nuvem).
+
+### Os registros que você mais vai ver
+
+| Tipo | Para que serve | Exemplo |
+|---|---|---|
+| `A` | Nome → endereço IPv4 | `api.loja.com.br. 300 IN A 203.0.113.10` |
+| `AAAA` | Nome → endereço IPv6 | `api.loja.com.br. 300 IN AAAA 2001:db8::10` |
+| `CNAME` | Nome → **outro nome** (um apelido) | `www.loja.com.br. 3600 IN CNAME loja.com.br.` |
+| `MX` | Servidores de e-mail do domínio | `loja.com.br. 3600 IN MX 10 mail.loja.com.br.` |
+| `TXT` | Texto livre: verificação de domínio, SPF, DKIM | `loja.com.br. 300 IN TXT "v=spf1 ..."` |
+| `NS` | Servidores autoritativos da zona | `loja.com.br. 86400 IN NS ns1.provedor.net.` |
+
+O `CNAME` é muito usado para apontar para um serviço gerenciado (`app.loja.com.br` → `loja.azurewebsites.net`): quando o provedor troca o IP, você não precisa mudar nada. Duas regras dele causam confusão: um nome com `CNAME` não pode ter nenhum outro registro, e por isso o domínio “pelado” (`loja.com.br`, o *apex*) não pode ser um `CNAME`. Os provedores contornam isso com registros próprios, chamados `ALIAS` ou `ANAME`.
+
+### Quem pergunta: o resolvedor
+
+A sua aplicação não fala com os servidores autoritativos. Ela pergunta a um **resolvedor recursivo**: o do provedor de internet, o da empresa, um público como `1.1.1.1` ou `8.8.8.8`, ou, dentro de um container, o DNS do Docker. O resolvedor faz o trabalho de descer a árvore (raiz → `br` → `com.br` → autoritativo de `loja.com.br`), devolve a resposta e **guarda em cache**.
+
+### TTL: quanto tempo a resposta vale
+
+Todo registro tem um **TTL** (*time to live*), em segundos. É o dono da zona dizendo “pode guardar esta resposta por até N segundos”. Enquanto o TTL não acaba, o resolvedor responde do cache, sem perguntar de novo ao autoritativo. E há cache em várias camadas: no resolvedor, no sistema operacional, no navegador e às vezes no próprio runtime da aplicação (a JVM, por exemplo, tem o seu) ou num pool de conexões que nunca resolve de novo.
+
+É isso que se chama de **“propagação”**: nada é empurrado para lugar nenhum. A mudança vale imediatamente no autoritativo, e cada cache só a enxerga quando a cópia antiga expira. Se o registro tinha TTL de 86400 (um dia), um resolvedor que o guardou um minuto antes da troca vai devolver o IP antigo por quase 24 horas. As “48 horas” vêm de TTLs altos de NS e de caches que não respeitam TTL, não de uma lei do DNS.
+
+A prática que evita o problema: **baixe o TTL antes da migração**. Um ou dois dias antes, troque o TTL do registro para 60 ou 300 segundos; espere o TTL antigo expirar; troque o IP; quando tudo estiver estável, suba o TTL de novo.
+
+Respostas negativas também são guardadas: se alguém consultou um nome **antes** de ele ser criado, o “não existe” (`NXDOMAIN`) fica em cache pelo tempo definido no registro `SOA` da zona.
+
+### Antes do DNS: o arquivo `hosts`
+
+O sistema operacional consulta o arquivo `hosts` (`/etc/hosts` no Linux e no macOS, `C:\Windows\System32\drivers\etc\hosts` no Windows) **antes** de perguntar ao DNS. Uma linha esquecida ali faz um nome resolver diferente só naquela máquina ou container.
+
+## A analogia: a agenda de contatos
+
+O DNS é como perguntar o telefone de alguém. Você pergunta a um colega bem informado (o resolvedor). Ele, se não sabe, liga para a empresa onde a pessoa trabalha (o autoritativo), anota na agenda dele e te diz. Na próxima vez que alguém perguntar, ele responde da agenda, sem ligar.
+
+A pessoa trocou de número? A empresa já sabe o novo, mas quem anotou o antigo continua passando o antigo até apagar a anotação. O TTL é a data de validade escrita ao lado de cada anotação. E o arquivo `hosts` é um post-it colado no monitor, que você lê antes de abrir a agenda.
+
+## O diagrama: uma resolução do começo ao fim
+
+```text
+ aplicação ── getaddrinfo("api.loja.com.br") ──┐
+                                               ▼
+                                   1. arquivo hosts? ── achou → usa
+                                               │ não
+                                               ▼
+                                   2. resolvedor recursivo
+                                      (cache? ── sim → responde, TTL restante)
+                                               │ não
+             ┌─────────────────────────────────┼──────────────────────────┐
+             ▼                                 ▼                          ▼
+      raiz "."                           "br" / "com.br"        autoritativo de
+   "pergunte ao br"                   "pergunte ao NS da loja"   loja.com.br
+                                                                 A 203.0.113.10
+                                                                 TTL 300
+                                               │
+                                   3. guarda por 300 s e responde
+```
+
+## Na prática: lendo o DNS com `dig`
+
+Abra o kit:
+
+```bash
+docker run --rm -it nicolaka/netshoot:v0.16
+```
+
+### 1. Uma consulta completa
+
+```bash
+dig www.github.com
+```
+
+Saída resumida (IPs, TTLs e o servidor variam):
+
+```text
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 64271
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 0
+
+;; QUESTION SECTION:
+;www.github.com.            IN  A
+
+;; ANSWER SECTION:
+www.github.com.     2185    IN  CNAME   github.com.
+github.com.         11      IN  A       4.228.31.150
+
+;; Query time: 10 msec
+;; SERVER: 192.168.65.7#53(192.168.65.7) (UDP)
+```
+
+Como ler:
+
+- **`status: NOERROR`**: o nome existe. Um nome inexistente daria `NXDOMAIN`.
+- **`flags: ... ra`**: quem respondeu é um resolvedor recursivo (*recursion available*). Não aparece `aa` (*authoritative answer*): a resposta veio de cache.
+- **ANSWER**: `www.github.com` é um `CNAME` para `github.com`, que tem um `A` com o IP. O resolvedor segue o apelido sozinho e devolve os dois.
+- **A segunda coluna é o TTL restante**, em segundos: quanto tempo essa cópia ainda vale no cache de quem respondeu.
+- **`SERVER`**: quem respondeu. `192.168.65.7` é o resolvedor do Docker Desktop, que repassa as consultas para o DNS da sua máquina; no Linux, é outro endereço. O `cat /etc/resolv.conf` mostra qual resolvedor o container usa.
+
+### 2. O TTL descendo no cache
+
+Pergunte duas vezes ao mesmo resolvedor público, com alguns segundos de intervalo:
+
+```bash
+dig +noall +answer @1.1.1.1 www.github.com
+sleep 5
+dig +noall +answer @1.1.1.1 www.github.com
+```
+
+```text
+www.github.com.     3532    IN  CNAME   github.com.
+github.com.         60      IN  A       4.228.31.150
+www.github.com.     3505    IN  CNAME   github.com.
+github.com.         50      IN  A       4.228.31.150
+```
+
+O `+noall +answer` deixa só a seção de resposta, e o `@1.1.1.1` escolhe o resolvedor. O TTL **diminui** entre as consultas: é a mesma cópia em cache envelhecendo. Os números exatos variam (um resolvedor público é um conjunto de servidores, e você pode cair em caches diferentes), mas a ideia é essa: quando chegar a zero, o resolvedor pergunta de novo ao autoritativo.
+
+### 3. Direto na fonte
+
+Descubra os autoritativos e pergunte a um deles:
+
+```bash
+dig +short NS github.com
+dig +noall +answer +comments @ns-1283.awsdns-32.org www.github.com
+```
+
+```text
+ns-1283.awsdns-32.org.
+ns-1707.awsdns-21.co.uk.
+...
+;; flags: qr aa rd; QUERY: 1, ANSWER: 2, AUTHORITY: 8, ADDITIONAL: 1
+www.github.com.     3600    IN  CNAME   github.com.
+github.com.         60      IN  A       4.228.31.150
+```
+
+Agora aparece **`aa`**: resposta autoritativa, sem cache no meio. E os TTLs são os **valores cheios** configurados na zona (3600 e 60). Em migração, é assim que se confere se a mudança já está no autoritativo: se o autoritativo responde o IP novo e o resolvedor responde o antigo, falta só o cache expirar. A lista de NS pode mudar com o tempo; use o que o primeiro comando devolver.
+
+### 4. O DNS interno do Docker
+
+Saia do kit (`exit`) e monte uma rede com um container chamado `api`:
+
+```bash
+docker network create aula-dns
+docker run -d --name api --network aula-dns nicolaka/netshoot:v0.16 sleep 600
+docker run --rm -it --network aula-dns nicolaka/netshoot:v0.16
+```
+
+Dentro do kit, na mesma rede:
+
+```bash
+grep nameserver /etc/resolv.conf
+dig +noall +answer +stats api
+dig nao-existe | grep status
+```
+
+```text
+nameserver 127.0.0.11
+api.                600     IN  A       172.19.0.2
+;; Query time: 0 msec
+;; SERVER: 127.0.0.11#53(127.0.0.11) (UDP)
+;; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 53451
+```
+
+Numa rede criada por você, o resolvedor do container é `127.0.0.11`, o DNS embutido do Docker. Ele responde os nomes dos containers da rede e repassa o resto para fora. É por isso que `api` resolve aqui e não resolveria na rede `bridge` padrão. O IP varia.
+
+Saia do kit (`exit`) e limpe:
+
+```bash
+docker rm -f api
+docker network rm aula-dns
+```
+
+### 5. O arquivo `hosts` passa na frente
+
+Da sua máquina, rode um kit com uma entrada extra no `hosts`, criada pelo `--add-host`:
+
+```bash
+docker run --rm --add-host pagamentos.interno:10.0.0.50 nicolaka/netshoot:v0.16 \
+  sh -c 'grep pagamentos /etc/hosts; echo "getent:"; getent hosts pagamentos.interno; echo "dig:"; dig +short pagamentos.interno; echo "(fim)"'
+```
+
+```text
+10.0.0.50       pagamentos.interno
+getent:
+10.0.0.50         pagamentos.interno  pagamentos.interno
+dig:
+(fim)
+```
+
+O `getent hosts` resolve do jeito que a sua aplicação resolve (a função `getaddrinfo` do sistema), consultando o `hosts` primeiro, e acha `10.0.0.50`. O `dig` fala **só com o servidor DNS** e não acha nada. Quando a aplicação e o `dig` discordam sobre um nome, olhe o arquivo `hosts` (e o `extra_hosts` do Compose).
+
+<Callout tipo="atencao">
+O `dig` é a ferramenta certa para perguntar “o que o DNS diz”, mas não necessariamente “o que a minha aplicação vê”. Para isso, use `getent hosts <nome>` no Linux, `dscacheutil -q host -a name <nome>` no macOS ou `Resolve-DnsName <nome>` no PowerShell.
+</Callout>
+
+O [laboratório](../../projeto/) tem chamado em que a pergunta certa é “para qual IP esse nome resolve, **visto de dentro** do serviço que reclama, e quem deu essa resposta?”.
+
+## Resumo
+
+- Um **domínio** é um nome numa árvore; quem o registra cria os subdomínios. Os servidores **autoritativos** (registros `NS`) guardam a zona.
+- `A` e `AAAA` levam a IPs, `CNAME` é um apelido para outro nome (não pode ficar no apex), `MX` e `TXT` cuidam de e-mail e verificações.
+- A aplicação pergunta a um **resolvedor**, que desce a árvore e guarda a resposta em cache pelo **TTL**.
+- **“Propagação” é cache expirando**. Baixe o TTL antes de uma migração; confira no autoritativo (`dig @ns...`, flag `aa`) se a mudança já está lá.
+- O arquivo `hosts` vem antes do DNS. `dig` mostra o DNS; `getent hosts` mostra o que a aplicação vê. No Docker, o resolvedor é `127.0.0.11`.
+
+<NaReuniao
+  frases={[
+    "O autoritativo já responde o IP novo; quem ainda vê o antigo está com o registro em cache, e o TTL era de um dia.",
+    "Na próxima migração, baixamos o TTL para 300 segundos dois dias antes e trocamos o IP só depois que o TTL antigo expirar.",
+    "O dig resolve certo, mas o serviço conecta no IP antigo: vamos olhar o hosts e o cache do runtime, porque a aplicação não usa o dig.",
+  ]}
+  mitos={[
+    { mito: "O DNS demora 48 h para propagar.", verdade: "Não há propagação: o autoritativo muda na hora e cada cache vê a mudança quando a cópia antiga expira, conforme o TTL que você mesmo configurou." },
+    { mito: "Se o dig mostra o IP certo, a aplicação está usando o IP certo.", verdade: "O dig consulta só o servidor DNS. A aplicação passa antes pelo arquivo hosts e pode ter cache próprio ou conexões antigas abertas." },
+  ]}
+/>
+
+<Quiz
+  id="redes/basico/dns"
+  perguntas={[
+    {
+      enunciado: "O registro A de api.loja.com.br tinha TTL 86400 e foi trocado há 2 horas. Alguns clientes ainda chegam no IP antigo. Qual é a explicação?",
+      alternativas: [
+        { texto: "Os resolvedores desses clientes guardaram a resposta antiga e só vão perguntar de novo quando o TTL de 24 h expirar.", correta: true, explicacao: "O autoritativo já tem o IP novo. Cada cache segue a validade que recebeu, e 86400 segundos é um dia." },
+        { texto: "A mudança ainda está sendo copiada servidor por servidor até chegar a todos os resolvedores do mundo.", explicacao: "O DNS não empurra mudanças. Os resolvedores perguntam de novo quando o cache expira." },
+        { texto: "O registrador precisa aprovar a alteração, o que leva até 48 h.", explicacao: "Mudar um registro A na zona não passa pelo registrador. Só a troca dos NS do domínio passa por ele." },
+      ],
+    },
+    {
+      enunciado: "Você quer que app.loja.com.br aponte para o serviço gerenciado loja-prod.azurewebsites.net, cujo IP o provedor pode trocar sem aviso. Qual registro usar?",
+      alternativas: [
+        { texto: "Um A com o IP atual do serviço.", explicacao: "Funciona até o provedor trocar o IP. Aí o seu registro fica apontando para o endereço errado." },
+        { texto: "Um MX apontando para o nome do serviço.", explicacao: "MX indica servidores de e-mail. Navegadores e clientes HTTP não o consultam." },
+        { texto: "Um CNAME para loja-prod.azurewebsites.net.", correta: true, explicacao: "O CNAME é um apelido: o resolvedor segue para o nome do provedor e pega o IP que ele publicar, qualquer que seja." },
+        { texto: "Um TXT com o nome do serviço.", explicacao: "TXT guarda texto para verificações (SPF, posse do domínio). Ele não é usado para resolver o endereço." },
+      ],
+    },
+    {
+      enunciado: "Dentro do container da API, dig pagamentos.interno devolve 10.0.0.7, mas a API conecta em 10.0.0.50. Qual é a hipótese mais forte?",
+      alternativas: [
+        { texto: "O dig está com defeito e mostra um IP aleatório da rede.", explicacao: "O dig mostra fielmente a resposta do servidor DNS. A diferença está em outra fonte de nomes." },
+        { texto: "Há uma entrada para pagamentos.interno no arquivo hosts do container (por exemplo, via extra_hosts).", correta: true, explicacao: "A aplicação resolve pelo sistema, que lê o hosts antes do DNS; o dig vai direto ao servidor DNS. Confira com getent hosts." },
+        { texto: "O TTL do registro expirou e o DNS passou a devolver outro IP.", explicacao: "Se fosse isso, o próprio dig mostraria o IP novo. A aplicação e o dig estão consultando fontes diferentes." },
+      ],
+    },
+  ]}
+/>

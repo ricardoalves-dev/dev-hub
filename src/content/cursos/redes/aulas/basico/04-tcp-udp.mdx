@@ -1,0 +1,287 @@
+---
+titulo: "TCP e UDP: conexão, recusa e timeout"
+resumo: "O handshake do TCP, por que “connection refused” chega na hora e “timed out” demora, o que cada um diz sobre a causa e como o UDP falha em silêncio. Fecha o nível básico."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “deu erro de conexão”
+
+O alerta dispara: a API não consegue falar com o serviço de estoque. No canal do incidente, alguém cola só a última linha do log: “erro de conexão”. Metade do time vai olhar o firewall, a outra metade vai ver se o serviço caiu.
+
+Só que o log completo dizia uma de duas coisas bem diferentes:
+
+```text
+Error: connect ECONNREFUSED 10.0.3.12:8080
+Error: connect ETIMEDOUT 10.0.3.12:8080
+```
+
+A primeira chegou em milissegundos. A segunda levou trinta segundos, e enquanto isso as requisições foram se acumulando até a API inteira ficar lenta. Tratar as duas como “erro de conexão” joga fora a informação que já diria onde procurar.
+
+## O conceito: como o TCP abre uma conexão
+
+### O handshake de três vias
+
+O TCP entrega bytes **em ordem e sem perda** entre dois processos. Para isso, antes de qualquer dado, cliente e servidor combinam a conexão em três pacotes:
+
+1. O cliente manda **SYN** (“quero conectar na porta 8080”).
+2. O servidor responde **SYN-ACK** (“aceito”).
+3. O cliente confirma com **ACK**. A conexão está aberta e o HTTP (ou o protocolo do banco, ou o TLS) pode começar.
+
+Depois disso, cada pedaço de dado enviado é confirmado, e o que se perde é retransmitido. É isso que dá ao TCP a confiabilidade de que HTTP, bancos de dados e quase tudo que você usa dependem.
+
+### Recusa: alguém respondeu “não”
+
+Se o SYN chega a uma máquina e **nenhum processo escuta** naquela porta (ou escuta em outra interface, como você viu com o `127.0.0.1`), o próprio sistema operacional do servidor responde com um **RST** (*reset*). O cliente recebe esse “não” na hora e o erro é **connection refused**.
+
+A recusa é uma boa notícia para o diagnóstico: ela prova que o pacote **chegou** a uma máquina. O DNS e a rota funcionaram; o que falta é alguém escutando naquele endereço e porta. Um firewall configurado para *rejeitar* (e não descartar) também responde na hora, com RST ou com uma mensagem ICMP, que aparece como recusa ou como `No route to host`.
+
+### Timeout: ninguém respondeu nada
+
+Se o SYN **não tem resposta nenhuma**, o cliente não sabe o que houve e tenta de novo, esperando cada vez mais entre as tentativas (1 s, 2 s, 4 s…), até estourar o prazo. O erro é **timed out**. Sem um timeout configurado na aplicação, o Linux desiste só depois de cerca de dois minutos.
+
+Silêncio quer dizer que o pacote (ou a resposta) se perdeu no caminho. As causas típicas:
+
+- um **firewall** ou *security group* que descarta (*drop*) o pacote sem avisar;
+- um **IP errado** ou que não existe mais, para o qual ninguém responde;
+- um problema de **rota** ou de NAT no caminho;
+- a máquina de destino está desligada ou sobrecarregada a ponto de não responder.
+
+### Timeout de conexão × timeout de leitura
+
+Cuidado com a palavra “timeout”: ela aparece em dois momentos. O **timeout de conexão** é o deste tópico: o handshake não completou. O **timeout de leitura** (*read timeout*) acontece depois, com a conexão já aberta: o servidor aceitou e não mandou a resposta a tempo. O primeiro aponta para a rede; o segundo, para um servidor lento. As mensagens costumam dizer qual é:
+
+| Stack | Recusa | Timeout de conexão |
+|---|---|---|
+| curl | `(7) ... Connection refused` | `(28) Connection timed out after ...` |
+| Node.js | `ECONNREFUSED` | `ETIMEDOUT` (ou o timeout da sua biblioteca) |
+| Python | `ConnectionRefusedError` | `TimeoutError` / `ConnectTimeout` |
+| Java | `ConnectException: Connection refused` | `SocketTimeoutException: Connect timed out` |
+
+### UDP: sem conexão, sem aviso
+
+O **UDP** não tem handshake, nem confirmação, nem retransmissão. O cliente manda um datagrama e segue a vida; se ele se perder, ninguém fica sabendo, a não ser que a aplicação perceba que a resposta não veio. Em troca, não há o custo de abrir conexão, o que serve bem a consultas curtas e a tráfego em tempo real.
+
+Usam UDP: o **DNS** (porta 53; respostas grandes passam para TCP), o **QUIC**, sobre o qual roda o HTTP/3 (assunto do nível médio), jogos, voz e vídeo e o envio de métricas (StatsD, por exemplo). Na prática, “a porta UDP está aberta?” é uma pergunta difícil de responder com certeza: o silêncio pode querer dizer “chegou e ninguém respondeu” ou “se perdeu”.
+
+## A analogia: o interfone
+
+Você aperta o interfone do apartamento 8080. Se o porteiro atende e diz “não mora ninguém aí”, você sabe na hora: chegou ao prédio certo, o apartamento é que está vazio. Isso é a **recusa**.
+
+Se ninguém atende, você aperta de novo, espera mais, aperta de novo… e desiste. Pode ser que o interfone esteja mudo, que o endereço esteja errado ou que um segurança na esquina não deixe ninguém chegar até o portão. Você não sabe qual, só sabe que não houve resposta. Isso é o **timeout**.
+
+O UDP é passar um bilhete por baixo da porta: você não fica sabendo se alguém leu.
+
+## O diagrama: três destinos para um SYN
+
+```text
+ cliente                                    servidor
+
+ 1. alguém escuta na porta
+    SYN ─────────────────────────────────▶
+        ◀──────────────────────── SYN-ACK
+    ACK ─────────────────────────────────▶   conexão aberta
+
+ 2. ninguém escuta na porta
+    SYN ─────────────────────────────────▶
+        ◀──────────────────────────── RST    "connection refused", na hora
+
+ 3. o pacote é descartado no caminho (firewall DROP, IP errado, rota)
+    SYN ──────────────────────▶ ✗
+    SYN (1 s depois) ─────────▶ ✗
+    SYN (mais 2 s) ───────────▶ ✗
+    ...                                       "timed out", depois do prazo
+```
+
+## Na prática: provocando recusa e timeout
+
+Vamos montar um servidor numa rede Docker e provocar os dois erros de propósito. O servidor recebe `--cap-add NET_ADMIN` para poder mudar o próprio firewall (`iptables`). A regra vale só dentro da pilha de rede desse container, não na sua máquina.
+
+### 1. Servidor e rede
+
+```bash
+docker network create aula-tcp
+
+docker run -d --name srv --network aula-tcp --cap-add NET_ADMIN \
+  nicolaka/netshoot:v0.16 python3 -m http.server 8000
+```
+
+O servidor escuta na porta `8000` (em `0.0.0.0`, o padrão do `http.server`). Na porta `9000`, ninguém escuta.
+
+### 2. Observe os pacotes
+
+Num **segundo terminal**, rode um `tcpdump` dentro da pilha de rede do servidor. O `--network container:srv` coloca o kit na mesma rede do `srv`, como se fosse o próprio servidor capturando:
+
+```bash
+docker run --rm -it --network container:srv nicolaka/netshoot:v0.16 tcpdump -l -nn -i eth0 tcp
+```
+
+Deixe esse terminal aberto. `-l` imprime cada pacote na hora, `-nn` mostra IPs e portas como números e `tcp` filtra só TCP. Ler pacotes com calma é assunto do nível avançado; aqui basta olhar as **flags**.
+
+### 3. Recusa
+
+No primeiro terminal:
+
+```bash
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 nc -zv -w 3 srv 9000
+```
+
+```text
+nc: connect to srv (172.19.0.2) port 9000 (tcp) failed: Connection refused
+```
+
+O `nc -z` só tenta abrir a conexão, sem mandar dados; o `-v` mostra o resultado e o `-w 3` dá até 3 segundos. A resposta veio na hora. No `tcpdump`:
+
+```text
+01:37:27.041709 IP 172.19.0.3.36104 > 172.19.0.2.9000: Flags [S], seq 3286360565, ...
+01:37:27.041723 IP 172.19.0.2.9000 > 172.19.0.3.36104: Flags [R.], seq 0, ack 3286360566, ...
+```
+
+`[S]` é o SYN do cliente; `[R.]` é o RST do servidor, poucos microssegundos depois. O kernel do `srv` respondeu “não tem ninguém na 9000”. (IPs, portas e horários variam.)
+
+### 4. Timeout
+
+Agora faça o servidor **descartar** em silêncio tudo o que chega na porta `8000`, que tem alguém escutando:
+
+```bash
+docker exec srv iptables -A INPUT -p tcp --dport 8000 -j DROP
+
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 nc -zv -w 4 srv 8000
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 curl -sS --connect-timeout 5 http://srv:8000/
+```
+
+```text
+nc: connect to srv (172.19.0.2) port 8000 (tcp) timed out: Operation in progress
+curl: (28) Connection timed out after 5002 milliseconds
+```
+
+Os dois comandos ficaram parados até o prazo acabar. No `tcpdump`, só o cliente fala:
+
+```text
+01:37:28.424210 IP 172.19.0.3.56382 > 172.19.0.2.8000: Flags [S], seq 3730368767, ...
+01:37:29.470580 IP 172.19.0.3.56382 > 172.19.0.2.8000: Flags [S], seq 3730368767, ...
+01:37:31.550517 IP 172.19.0.3.56382 > 172.19.0.2.8000: Flags [S], seq 3730368767, ...
+```
+
+O mesmo SYN (repare no mesmo `seq`), retransmitido com intervalos que dobram, sem resposta nenhuma. O `tcpdump` enxerga os pacotes porque captura na interface, antes do firewall descartá-los. O processo continua lá, escutando: quem o esconde é o firewall.
+
+<Callout tipo="dica">
+Sempre configure um timeout de conexão curto nos clientes HTTP e de banco (um a cinco segundos costuma bastar dentro de uma mesma rede). Sem ele, um destino que descarta pacotes prende cada requisição por até dois minutos, e uma falha de um serviço vira lentidão em todos os que dependem dele.
+</Callout>
+
+### 5. Rejeitar em vez de descartar
+
+Troque a regra: em vez de descartar, o firewall **rejeita** com um RST.
+
+```bash
+docker exec srv iptables -F INPUT
+docker exec srv iptables -A INPUT -p tcp --dport 8000 -j REJECT --reject-with tcp-reset
+
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 curl -sS http://srv:8000/
+```
+
+```text
+curl: (7) Failed to connect to srv:8000 after 0 ms: Could not connect to server
+```
+
+Erro imediato, como na porta vazia (com `curl -v`, a linha anterior diz `Connection refused`). Ou seja: **recusa não prova que o processo caiu**, e timeout não prova que é firewall. Cada um diz o que aconteceu com o pacote, e é daí que a investigação parte.
+
+### 6. UDP: nenhum erro
+
+```bash
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 \
+  sh -c 'echo oi | nc -u -w 1 srv 9999; echo "código de saída: $?"'
+```
+
+```text
+código de saída: 0
+```
+
+Nada escuta na porta UDP `9999` e, mesmo assim, o envio “deu certo”: o datagrama saiu, e o UDP não espera confirmação. É por isso que problemas com DNS ou métricas aparecem como **ausência de resposta** (um timeout na aplicação), não como recusa.
+
+### 7. Limpe
+
+Feche o `tcpdump` com `Ctrl+C` e rode:
+
+```bash
+docker rm -f srv
+docker network rm aula-tcp
+```
+
+O [laboratório](../../projeto/) tem chamados que começam justamente com uma dessas duas mensagens. Leia a mensagem completa e o tempo que ela levou antes de levantar qualquer hipótese.
+
+## Resumo
+
+- O TCP abre a conexão com **SYN, SYN-ACK, ACK** antes de qualquer dado, e depois garante ordem e entrega.
+- **Connection refused**: chegou um RST, na hora. O pacote alcançou uma máquina, mas ninguém escuta naquele endereço e porta (ou um firewall rejeitou).
+- **Timed out**: nenhuma resposta. O pacote se perdeu: firewall que descarta, IP errado, rota, máquina fora do ar.
+- Timeout de **conexão** aponta para a rede; timeout de **leitura** aponta para um servidor lento com a conexão já aberta.
+- O **UDP** não tem conexão nem confirmação: enviar nunca falha, e o problema aparece como resposta que não veio.
+
+## Retrospectiva do nível básico
+
+**O que você domina agora:**
+
+- Dizer em que camada uma requisição parou (DNS, rota, TCP, TLS ou HTTP) e ver cada etapa com `curl -v` e `curl -w`.
+- Explicar por que um serviço responde no `localhost` e não responde para a rede, para outro container ou pela porta publicada, e provar com `ss -ltn`.
+- Ler uma resposta do `dig`, entender TTL e cache, desmontar a “propagação” e separar o que o DNS diz do que a aplicação vê.
+- Distinguir recusa de timeout pela mensagem e pelo tempo, e ver a diferença nos pacotes.
+
+**O que o nível médio vai melhorar:**
+
+- Hoje você sabe que a conexão abriu e veio um status. No médio, você lê o **HTTP por dentro**: métodos, status, headers, redirecionamentos e keep-alive.
+- Hoje o TLS é um bloco no meio do `curl -v`. No médio, você entende **certificado, cadeia e SNI** e diagnostica erros de certificado.
+- Hoje o navegador é uma caixa-preta. No médio, você entende o **CORS** e por que o Postman passa onde o front falha.
+
+<NaReuniao
+  frases={[
+    "É connection refused e veio na hora, então o pacote chega na máquina; falta alguém escutando nessa porta. Vamos ver se o serviço subiu e em que endereço ele escuta.",
+    "É timeout de conexão, não de leitura: o SYN não tem resposta. Antes de mexer no serviço, vamos olhar security group, firewall e se esse IP ainda é o certo.",
+    "Precisamos de um connect timeout de poucos segundos nesse cliente; sem ele, cada chamada para um destino mudo segura uma thread por dois minutos.",
+  ]}
+  mitos={[
+    { mito: "Connection refused e timeout são a mesma coisa.", verdade: "Recusa é uma resposta (RST) que chega na hora: o pacote alcançou a máquina e ninguém escuta. Timeout é silêncio: o pacote se perdeu no caminho." },
+    { mito: "Se deu timeout, o serviço caiu.", verdade: "Se a máquina está de pé e só o processo caiu, o resultado é recusa. Timeout aponta primeiro para o caminho: firewall que descarta, IP errado ou rota." },
+  ]}
+/>
+
+<Quiz
+  id="redes/basico/tcp-udp"
+  perguntas={[
+    {
+      enunciado: "Depois de um deploy, a API passa a receber ECONNREFUSED ao chamar o serviço de estoque, em poucos milissegundos. Qual é a hipótese mais provável?",
+      alternativas: [
+        { texto: "Um firewall novo está descartando os pacotes para o estoque.", explicacao: "Pacotes descartados não geram resposta, e o cliente esperaria até o timeout. Uma recusa imediata é uma resposta." },
+        { texto: "O serviço de estoque está lento e não respondeu a tempo.", explicacao: "Lentidão daria timeout de leitura, depois de a conexão abrir. Aqui a conexão nem abriu." },
+        { texto: "Nada escuta na porta de destino daquele host: o serviço não subiu, mudou de porta ou escuta em outra interface.", correta: true, explicacao: "A recusa imediata é o RST do kernel do destino: o pacote chegou, mas não há processo escutando naquele endereço e porta." },
+      ],
+    },
+    {
+      enunciado: "O curl --connect-timeout 5 para um banco termina com (28) Connection timed out. O que isso prova?",
+      alternativas: [
+        { texto: "Que o SYN não teve resposta nenhuma em 5 segundos; o pacote ou a resposta se perdeu no caminho.", correta: true, explicacao: "Timeout de conexão é silêncio. As causas típicas são firewall que descarta, IP errado e problema de rota." },
+        { texto: "Que o banco está escutando, mas a consulta está lenta.", explicacao: "Uma consulta lenta só acontece com a conexão aberta. O --connect-timeout mede só a abertura." },
+        { texto: "Que o processo do banco caiu.", explicacao: "Com a máquina de pé e o processo caído, o kernel responderia RST: seria recusa, não timeout." },
+      ],
+    },
+    {
+      enunciado: "No tcpdump do servidor você vê o mesmo SYN chegar três vezes, com 1 s e depois 2 s de intervalo, e nenhum pacote saindo. O processo aparece no ss -ltn escutando em 0.0.0.0:8000. O que está acontecendo?",
+      alternativas: [
+        { texto: "O processo está ocupado e vai aceitar a conexão quando terminar o trabalho atual.", explicacao: "Quem responde o SYN é o kernel, não o processo. Mesmo com a aplicação ocupada, haveria SYN-ACK." },
+        { texto: "Algo entre a interface e o processo (um firewall local) descarta os pacotes.", correta: true, explicacao: "O tcpdump vê os pacotes chegando na interface, mas o kernel não responde nem com SYN-ACK nem com RST: eles são descartados antes de chegar ao socket." },
+        { texto: "O cliente está mandando para a porta errada.", explicacao: "Uma porta sem ninguém escutando geraria RST na hora. E os SYNs estão chegando na 8000, onde há escuta." },
+      ],
+    },
+    {
+      enunciado: "Um script envia métricas por UDP para um coletor que está fora do ar e não registra erro nenhum. Por quê?",
+      alternativas: [
+        { texto: "Porque o sistema operacional guarda os datagramas e os reenvia quando o coletor voltar.", explicacao: "O UDP não guarda nem retransmite. O que se perde, se perde." },
+        { texto: "Porque o UDP só reporta erros depois de três tentativas.", explicacao: "O UDP não tem tentativas: não existe confirmação para esperar." },
+        { texto: "Porque o UDP não tem conexão nem confirmação: o envio termina quando o datagrama sai da máquina.", correta: true, explicacao: "Por isso falhas em UDP aparecem como resposta que não veio, e não como erro de envio." },
+      ],
+    },
+  ]}
+/>
