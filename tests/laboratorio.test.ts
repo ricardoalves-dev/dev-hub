@@ -140,12 +140,35 @@ describe.skipIf(!existsSync(workflow))("workflow dos laboratórios", () => {
   });
 });
 
+/** Remove as linhas de comentário (`#`) de um Dockerfile. */
+const semComentarios = (texto: string) =>
+  texto
+    .split(/\r?\n/)
+    .filter((l) => !l.trimStart().startsWith("#"))
+    .join("\n");
+
 describe("autenticacao etapa 1", () => {
   it("a imagem da api emite tokens de validade curta (JWT_VALIDADE <= 30)", async () => {
     const texto = await readFile(path.join(raiz, "laboratorios", "autenticacao", "etapa-1", "api", "Dockerfile"), "utf8");
-    const m = /JWT_VALIDADE[=\s]+(\d+)/.exec(texto);
+    const m = /JWT_VALIDADE[=\s]+(\d+)/.exec(semComentarios(texto));
     expect(m, "JWT_VALIDADE no Dockerfile").not.toBeNull();
     expect(Number(m![1])).toBeLessThanOrEqual(30);
+  });
+});
+
+describe("autenticacao etapa 6", () => {
+  it("o token do ex-funcionário do CHAMADO já venceu e a imagem tolera vencimento de anos", async () => {
+    const chamado = await readFile(path.join(raiz, "projetos", "autenticacao", "cenarios", "etapa-6", "CHAMADO.md"), "utf8");
+    const m = /eyJ[\w-]+\.(eyJ[\w-]+)\.[\w-]+/.exec(chamado);
+    expect(m, "token no CHAMADO").not.toBeNull();
+    const payload = JSON.parse(Buffer.from(m![1], "base64url").toString("utf8"));
+    expect(payload.sub).toBe("carlos");
+    expect(payload.exp * 1000).toBeLessThan(Date.now());
+
+    const docker = await readFile(path.join(raiz, "laboratorios", "autenticacao", "etapa-6", "api", "Dockerfile"), "utf8");
+    const t = /JWT_TOLERANCIA[=\s]+(\d+)/.exec(semComentarios(docker));
+    expect(t, "JWT_TOLERANCIA no Dockerfile").not.toBeNull();
+    expect(Number(t![1])).toBeGreaterThanOrEqual(315360000);
   });
 });
 
