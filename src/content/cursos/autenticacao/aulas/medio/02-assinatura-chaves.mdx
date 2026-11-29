@@ -1,0 +1,478 @@
+---
+titulo: "Assinatura e chaves"
+resumo: "HS256 × RS256 × ES256 e a diferença que importa (quem pode emitir), o tamanho mínimo do segredo e onde ele mora, kid e JWKS, o cache do createRemoteJWKSet da jose e como rotacionar uma chave sem derrubar ninguém."
+duracao: "50 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “vamos migrar para RS256, que é mais seguro”
+
+Na reunião de arquitetura, alguém propõe trocar o HS256 da API por RS256 “porque é mais seguro”. Outra pessoa pergunta o que muda na prática, e ninguém sabe dizer. A troca vira um item no backlog, com estimativa e tudo, sem que o time saiba que problema ela resolve. Ou se resolve algum.
+
+A pergunta certa não é “qual algoritmo é mais forte”. É **quem precisa conferir os tokens, e quem pode emiti-los**. A resposta decide o algoritmo, o tamanho e o lugar da chave, e o que acontece no dia em que ela precisar ser trocada.
+
+## O conceito: uma chave ou um par de chaves
+
+### HS256: o mesmo segredo assina e confere
+
+O HS256 é um **HMAC** com SHA-256: a assinatura é calculada com um **segredo compartilhado**, e quem valida recalcula com o **mesmo** segredo. A consequência é direta: **quem consegue validar, consegue emitir**. Se o serviço de relatórios recebe o segredo para conferir tokens, ele também consegue assinar um token de admin para qualquer usuário, e um vazamento no serviço de relatórios vira um vazamento do login.
+
+### RS256 e ES256: a privada assina, a pública confere
+
+Nos algoritmos **assimétricos**, há um par de chaves. A **privada** fica só com o emissor e assina; a **pública** confere a assinatura e não consegue produzir uma. Ela pode ser distribuída, e até publicada, sem risco.
+
+| | HS256 | RS256 | ES256 |
+|---|---|---|---|
+| Base | HMAC-SHA-256 | RSA (PKCS#1 v1.5) com SHA-256 | ECDSA na curva P-256 com SHA-256 |
+| Quem valida pode emitir? | **Sim**: é a mesma chave | Não | Não |
+| Tamanho mínimo da chave | 256 bits aleatórios (RFC 7518, seção 3.2) | 2048 bits (RFC 7518, seção 3.3; a `jose` recusa menos) | A curva P-256 já fixa o tamanho |
+| Assinatura, no exemplo abaixo | 32 bytes | 256 bytes | 64 bytes |
+
+O ES256 dá a mesma separação de papéis que o RS256 com uma assinatura quatro vezes menor, e por isso é a escolha comum em sistemas novos. O RS256 é o mais compatível com bibliotecas e provedores antigos. Há também o EdDSA (Ed25519), que a `jose` suporta, mas que nem todo validador aceita.
+
+### Então RS256 é mais seguro?
+
+Não por si. Com uma chave adequada, HS256, RS256 e ES256 são todos inviáveis de quebrar por força bruta hoje. O que muda é **o desenho de confiança**:
+
+- Uma API que **emite e valida os próprios tokens**, e nenhum outro serviço confere esses tokens: HS256 com um segredo forte é uma escolha correta e simples. Só um processo conhece o segredo, e ele precisa dele de qualquer jeito.
+- **Outros serviços validam** os tokens do login: um algoritmo assimétrico. Cada serviço recebe só a pública e não ganha o poder de emitir.
+
+Trocar HS256 por RS256 numa API que emite e valida sozinha não fecha nenhuma brecha. Trocar com um segredo de 8 caracteres no HS256 fecha, mas aí o problema era o segredo, não o algoritmo.
+
+### O segredo do HS256: aleatório e com 256 bits
+
+A RFC 7518 exige uma chave **do tamanho da saída do hash ou maior**: 256 bits (32 bytes) para HS256. A RFC 8725 (seção 3.5) completa: senhas memorizáveis **não devem** ser usadas diretamente como chave de HMAC. O motivo é que qualquer pessoa com **um** token na mão pode testar segredos candidatos offline, no próprio computador, sem fazer uma requisição sequer à API: basta recalcular o HMAC e comparar com a assinatura. Um segredo com cara de senha cai num ataque de dicionário; 32 bytes de `crypto.randomBytes` não caem.
+
+A `jose` **não confere** o tamanho de um segredo HS256 (o exemplo abaixo mostra). Para RSA ela recusa chaves com menos de 2048 bits, mas o segredo do HMAC é responsabilidade sua.
+
+### Onde a chave mora
+
+- **Nunca no Git**, nem como valor padrão no código (`process.env.JWT_SEGREDO ?? "dev"` é um segredo publicado no repositório).
+- Em produção, num **cofre de segredos** (Vault, AWS Secrets Manager, Azure Key Vault, o Secret do Kubernetes), entregue ao processo por variável de ambiente ou arquivo montado.
+- **Todas as instâncias que validam usam a mesma chave**, ou o mesmo conjunto de chaves públicas: o token emitido por uma tem de ser aceito por qualquer outra.
+- Se a privada (ou o segredo) vazou, a chave é trocada, e os tokens assinados com ela deixam de valer. É uma rotação de emergência, assunto do fim desta seção.
+
+### `kid` e JWKS
+
+Quando há mais de uma chave em uso (durante uma rotação, por exemplo), o validador precisa saber qual usar. O emissor põe no cabeçalho do token o **`kid`** (*key ID*), um nome que ele escolhe para a chave. O validador procura a pública com esse `kid`.
+
+As públicas são publicadas num **JWKS** (*JSON Web Key Set*, RFC 7517): um JSON com uma lista `keys`, em que cada chave é um **JWK** com `kty`, os parâmetros da chave, `kid`, `alg` e `use`. É comum servi-lo em `/.well-known/jwks.json`; o OpenID Connect divulga o endereço no campo `jwks_uri`, mas o caminho em si não é obrigatório.
+
+Na `jose`, quem valida contra um JWKS usa uma de duas funções:
+
+| Função | De onde vêm as chaves | Quando uma chave nova aparece |
+|---|---|---|
+| `createLocalJWKSet(jwks)` | Um objeto JWKS que você passa (de um arquivo, por exemplo) | O validador não fica sabendo: o conjunto é fixo até o processo recarregar |
+| `createRemoteJWKSet(url)` | Busca o JWKS na URL e guarda em cache | Busca de novo quando o cache vence ou quando chega um `kid` desconhecido, respeitando o *cooldown* |
+
+As regras do `createRemoteJWKSet`, pela documentação da `jose` 6.2.18:
+
+- **`cacheMaxAge`**, padrão de 10 minutos: depois disso, a próxima validação busca o JWKS de novo.
+- **`cooldownDuration`**, padrão de 30 segundos: um `kid` que não está no cache só dispara uma nova busca se já passaram 30 segundos da última busca bem-sucedida. Antes disso, a validação falha com `ERR_JWKS_NO_MATCHING_KEY`. É o que impede um atacante de fazer a sua API buscar o JWKS a cada requisição com um `kid` inventado.
+- **`timeoutDuration`**, padrão de 5 segundos para a requisição.
+- A escolha usa o `kid` e o `alg` do cabeçalho, e **exatamente uma** chave tem de casar.
+
+O `kid` vem no token e é escrito por quem o montou. Ele serve só para escolher **entre chaves em que você já confia**, nunca para dizer onde buscar uma chave nova.
+
+### Rotação sem derrubar ninguém
+
+Trocar a chave de assinatura é rotina (por política, a cada tantos meses) ou emergência (vazou). Na rotina, a ordem evita qualquer `401`:
+
+1. **Publique** a pública nova no JWKS, ainda assinando com a antiga.
+2. **Espere** mais do que o maior cache entre os validadores (com a `jose`, mais de 10 minutos), para todos já terem a chave nova.
+3. **Passe a assinar** com a nova, com o `kid` novo.
+4. **Mantenha a antiga publicada** até o último token assinado com ela expirar (a validade máxima do token, mais o cache).
+5. **Remova** a antiga.
+
+Com HS256 a lógica é a mesma, só que sem JWKS: o validador aceita uma pequena lista de segredos, cada um com seu `kid`, e o emissor troca qual usa.
+
+Na emergência, você pula para o passo 5 de propósito: tokens assinados com a chave vazada **devem** parar de valer, e os usuários fazem login de novo. Mesmo assim, como o exemplo vai mostrar, quem tem a chave em cache continua aceitando até o cache vencer.
+
+## A analogia: a senha combinada e a firma reconhecida
+
+O HS256 é uma senha combinada entre duas pessoas: quem conhece a senha consegue tanto conferir um bilhete quanto escrever um falso. Contar a senha a mais alguém para que ele também confira os bilhetes é dar a ele o poder de escrevê-los.
+
+O RS256 e o ES256 são a firma reconhecida em cartório. Só você assina (a privada). Qualquer um compara com o cartão de assinatura do cartório (a pública), e comparar não ensina ninguém a falsificar. O `kid` é o número do cartão, para quando você tem duas assinaturas registradas. E a rotação é registrar a assinatura nova **antes** de começar a usá-la, e só cancelar a antiga quando nenhum documento assinado com ela estiver mais circulando.
+
+## O diagrama: emissor, JWKS e validador
+
+```text
+ login (emissor)                                      API de pedidos (validador)
+ ┌──────────────────────────────┐                     ┌──────────────────────────────────┐
+ │ chave-1: privada  (cofre)    │  token              │ createRemoteJWKSet(url)          │
+ │ chave-2: privada  (cofre)    │  {"alg":"ES256",    │   cache: { chave-1, chave-2 }    │
+ │                              │   "kid":"chave-2"}  │   vence em 10 min                │
+ │ assina com a chave atual ────┼────────────────────▶│ 1. lê kid = chave-2              │
+ │                              │                     │ 2. está no cache? usa a pública  │
+ │ GET /.well-known/jwks.json   │◀────────────────────┤ 3. não está e já passaram 30 s?  │
+ │ {"keys":[ públicas 1 e 2 ]}  │  busca o JWKS       │    busca de novo; senão, 401     │
+ └──────────────────────────────┘                     └──────────────────────────────────┘
+```
+
+O validador nunca vê uma privada. Se ele for invadido, o atacante leva chaves públicas, que já eram públicas.
+
+## Na prática: chaves, JWKS e uma rotação
+
+### 1. Os três algoritmos, lado a lado
+
+`comparar.ts` assina o mesmo conteúdo com cada algoritmo e testa o que cada chave permite:
+
+```ts
+import { SignJWT, jwtVerify, generateKeyPair } from "jose";
+import { randomBytes } from "node:crypto";
+
+const claims = { sub: "u1", papel: "leitor" };
+const assinar = (alg: string, chave: Parameters<SignJWT["sign"]>[0]) =>
+  new SignJWT(claims).setProtectedHeader({ alg }).setExpirationTime("10m").sign(chave);
+const tamanho = (token: string) => `${token.length} caracteres, assinatura de ${Buffer.from(token.split(".")[2], "base64url").length} bytes`;
+
+// 1. HS256: a MESMA chave assina e valida.
+const segredo = randomBytes(32); // 256 bits, o mínimo da RFC 7518 para HS256
+console.log("HS256:", tamanho(await assinar("HS256", segredo)));
+
+// 2. ES256 e RS256: a privada assina, a pública valida.
+const ec = await generateKeyPair("ES256");
+const rsa = await generateKeyPair("RS256"); // 2048 bits por padrão
+console.log("ES256:", tamanho(await assinar("ES256", ec.privateKey)));
+console.log("RS256:", tamanho(await assinar("RS256", rsa.privateKey)));
+
+// 3. Quem só tem a pública não consegue emitir.
+try {
+  await assinar("ES256", ec.publicKey);
+} catch (erro) {
+  console.log("assinar com a pública:", (erro as Error).message);
+}
+
+// 4. A jose recusa gerar uma chave RSA curta demais...
+try {
+  await generateKeyPair("RS256", { modulusLength: 1024 });
+} catch (erro) {
+  console.log("RSA de 1024 bits:", (erro as Error).message);
+}
+
+// 5. ...mas aceita um segredo HS256 de três letras, sem reclamar.
+const fraco = new TextEncoder().encode("abc");
+const { payload } = await jwtVerify(await assinar("HS256", fraco), fraco, { algorithms: ["HS256"] });
+console.log('HS256 com o segredo "abc": assinou e validou, sub =', payload.sub);
+```
+
+```bash
+node comparar.ts
+```
+
+```text
+HS256: 127 caracteres, assinatura de 32 bytes
+ES256: 170 caracteres, assinatura de 64 bytes
+RS256: 426 caracteres, assinatura de 256 bytes
+assinar com a pública: CryptoKey instances must be of type "private" for the ES256 algorithm
+RSA de 1024 bits: Invalid or unsupported modulusLength option provided, 2048 bits or larger keys must be used
+HS256 com o segredo "abc": assinou e validou, sub = u1
+```
+
+A quarta linha é a frase da reunião em forma de código: com a pública na mão, não se emite token. A última é o aviso: a biblioteca protege você de uma RSA curta, mas não de um segredo HMAC fraco. Valide o tamanho do segredo na inicialização, como o `validar-jwt.ts` da aula anterior faz.
+
+### 2. A privada fora do código
+
+`gerar-chave.ts` cria o par **uma vez**. A privada vai para um arquivo (que você leva ao cofre e apaga), e a pública sai como JWK, pronta para o JWKS:
+
+```ts
+import { generateKeyPair, exportPKCS8, exportJWK } from "jose";
+import { writeFileSync } from "node:fs";
+
+// Gera o par uma vez. A privada vai para o cofre de segredos; a pública, para o JWKS.
+const kid = process.argv[2] ?? "chave-1";
+const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
+writeFileSync(`${kid}.privada.pem`, await exportPKCS8(privateKey), { mode: 0o600 });
+console.log(JSON.stringify({ ...(await exportJWK(publicKey)), kid, alg: "ES256", use: "sig" }));
+```
+
+```bash
+node gerar-chave.ts chave-1
+head -1 chave-1.privada.pem
+```
+
+```text
+{"kty":"EC","x":"Lez3s-oE7i1I2EwJbDQJ1sEBkaZ1fFRdGnjYIoeaLiM","y":"7DRX-mL0vNRHEDhiZpgootL9V7Ey8sPRZUnjKEvhC_U","crv":"P-256","kid":"chave-1","alg":"ES256","use":"sig"}
+-----BEGIN PRIVATE KEY-----
+```
+
+O JWK público tem só `x` e `y`, as coordenadas do ponto da curva. Um JWK **privado** teria também o campo `d`: se você vir um `d` num JWKS publicado, a privada vazou. O `extractable: true` é necessário só aqui, para exportar; no `{ mode: 0o600 }`, o arquivo nasce legível só pelo dono (no Windows, o modo é ignorado).
+
+No emissor, a privada chega pelo ambiente, `carregar-chave.ts`:
+
+```ts
+import { importPKCS8, SignJWT } from "jose";
+
+// No emissor, a privada chega pelo ambiente (vinda do cofre), nunca pelo Git.
+const pem = process.env.JWT_CHAVE_PRIVADA;
+if (!pem) {
+  console.error("Defina JWT_CHAVE_PRIVADA com a chave privada em PEM.");
+  process.exit(1);
+}
+const privada = await importPKCS8(pem, "ES256");
+const token = await new SignJWT({ papel: "leitor" })
+  .setProtectedHeader({ alg: "ES256", kid: "chave-1", typ: "JWT" })
+  .setSubject("u1")
+  .setExpirationTime("10m")
+  .sign(privada);
+console.log(token.split(".").length, "partes, assinado com a chave-1");
+```
+
+```bash
+JWT_CHAVE_PRIVADA="$(cat chave-1.privada.pem)" node carregar-chave.ts
+node carregar-chave.ts
+```
+
+```text
+3 partes, assinado com a chave-1
+Defina JWT_CHAVE_PRIVADA com a chave privada em PEM.
+```
+
+### 3. Um emissor com JWKS e uma API que só valida
+
+Para ver o JWKS e o cache funcionando, `emissor.ts` faz o papel do login: gera as chaves em memória (para o estudo; na vida real, elas viriam do cofre, como acima), publica as públicas e emite tokens. Ele também tem rotas para publicar, ativar e remover chaves:
+
+```ts
+import { createServer } from "node:http";
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import type { CryptoKey, JWK } from "jose";
+
+// O emissor (o serviço de login) guarda as chaves PRIVADAS e publica só as públicas.
+type Chave = { kid: string; privada: CryptoKey; publica: JWK };
+const chaves = new Map<string, Chave>();
+let kidAtual = "";
+
+async function novaChave(): Promise<string> {
+  const kid = `chave-${chaves.size + 1}`;
+  const { privateKey, publicKey } = await generateKeyPair("ES256");
+  const publica = { ...(await exportJWK(publicKey)), kid, alg: "ES256", use: "sig" };
+  chaves.set(kid, { kid, privada: privateKey, publica });
+  return kid;
+}
+
+kidAtual = await novaChave();
+
+const servidor = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const responder = (corpo: unknown) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(corpo) + "\n");
+  };
+
+  if (req.method === "GET" && url.pathname === "/.well-known/jwks.json") {
+    console.log(`JWKS servido: ${[...chaves.keys()].join(", ")}`);
+    return responder({ keys: [...chaves.values()].map((c) => c.publica) });
+  }
+
+  if (req.method === "POST" && url.pathname === "/token") {
+    const { kid, privada } = chaves.get(kidAtual)!;
+    const token = await new SignJWT({ papel: "leitor" })
+      .setProtectedHeader({ alg: "ES256", kid, typ: "JWT" })
+      .setSubject("u1")
+      .setIssuer("https://auth.exemplo.com")
+      .setAudience("api-pedidos")
+      .setIssuedAt()
+      .setExpirationTime("10m")
+      .sign(privada);
+    return responder({ token });
+  }
+
+  // Publica uma chave nova. Com ?ativar=sim, passa a assinar com ela na hora.
+  if (req.method === "POST" && url.pathname === "/chaves") {
+    const kid = await novaChave();
+    if (url.searchParams.get("ativar") === "sim") kidAtual = kid;
+    return responder({ publicada: kid, assinandoCom: kidAtual });
+  }
+
+  // Passa a assinar com uma chave já publicada.
+  if (req.method === "POST" && url.pathname === "/chaves/ativar") {
+    const kid = url.searchParams.get("kid") ?? "";
+    if (chaves.has(kid)) kidAtual = kid;
+    return responder({ assinandoCom: kidAtual });
+  }
+
+  // Tira uma chave do JWKS: tokens assinados com ela deixam de validar.
+  if (req.method === "POST" && url.pathname === "/chaves/remover") {
+    const kid = url.searchParams.get("kid") ?? "";
+    if (kid !== kidAtual) chaves.delete(kid);
+    return responder({ publicadas: [...chaves.keys()] });
+  }
+
+  res.writeHead(404).end();
+});
+
+servidor.listen(4000, "127.0.0.1", () => console.log("emissor em http://127.0.0.1:4000"));
+```
+
+`api.ts` é o validador. Ele não tem chave nenhuma, só a URL do JWKS:
+
+```ts
+import { createServer } from "node:http";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+// A API só conhece a URL do JWKS. Ela não tem chave privada nenhuma: valida, mas não emite.
+const JWKS = createRemoteJWKSet(new URL("http://127.0.0.1:4000/.well-known/jwks.json"));
+
+const servidor = createServer(async (req, res) => {
+  const token = req.headers.authorization?.replace(/^Bearer /i, "") ?? "";
+  try {
+    const { payload, protectedHeader } = await jwtVerify(token, JWKS, {
+      algorithms: ["ES256"],
+      issuer: "https://auth.exemplo.com",
+      audience: "api-pedidos",
+      requiredClaims: ["exp", "sub"],
+      clockTolerance: 5,
+    });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ usuario: payload.sub, kid: protectedHeader.kid }) + "\n");
+  } catch (erro) {
+    console.log(`401: ${(erro as { code?: string }).code}`);
+    res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="api", error="invalid_token"' });
+    res.end(JSON.stringify({ erro: "autenticação necessária" }) + "\n");
+  }
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:3000"));
+```
+
+Suba os dois (`node emissor.ts` e `node api.ts`, em terminais separados) e veja o JWKS, o cabeçalho de um token e duas chamadas à API:
+
+```bash
+curl -s http://127.0.0.1:4000/.well-known/jwks.json
+TOKEN=$(curl -s -X POST http://127.0.0.1:4000/token | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+echo "$TOKEN" | cut -d. -f1 | node -pe 'Buffer.from(require("fs").readFileSync(0,"utf8").trim(),"base64url").toString()'
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/pedidos
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/pedidos
+```
+
+```text
+{"keys":[{"kty":"EC","x":"81Ntmd4y-kRjO0cnyuH62Dn1ykRMwR-i35h9vL1CzqY","y":"7C9IWsg9VbYjPoKE7hZVH0m9bGyh2K--ZyO6tca6qHM","crv":"P-256","kid":"chave-1","alg":"ES256","use":"sig"}]}
+{"alg":"ES256","kid":"chave-1","typ":"JWT"}
+{"usuario":"u1","kid":"chave-1"}
+{"usuario":"u1","kid":"chave-1"}
+```
+
+O log do emissor, no mesmo teste:
+
+```text
+emissor em http://127.0.0.1:4000
+JWKS servido: chave-1
+JWKS servido: chave-1
+```
+
+Duas buscas: a do primeiro `curl` e a da API na primeira validação. A segunda validação usou o cache, sem buscar nada.
+
+### 4. Uma rotação feita do jeito apressado
+
+Agora, com os dois servidores recém-iniciados, uma rotação **sem** o passo 2: publicar a chave nova e já assinar com ela. Depois, remover a antiga. `rotacao.sh`:
+
+```bash
+token() { curl -s -X POST http://127.0.0.1:4000/token | node -pe 'JSON.parse(require("fs").readFileSync(0)).token'; }
+chamar() { printf '%s: ' "$1"; curl -s -H "Authorization: Bearer $2" http://127.0.0.1:3000/api/pedidos; }
+
+T1=$(token)
+chamar "T1 (chave-1)" "$T1"
+curl -s -X POST "http://127.0.0.1:4000/chaves?ativar=sim"
+T2=$(token)
+chamar "T2 (chave-2), na hora" "$T2"
+sleep 31
+chamar "T2 (chave-2), 31 s depois" "$T2"
+chamar "T1 (chave-1)" "$T1"
+curl -s -X POST "http://127.0.0.1:4000/chaves/remover?kid=chave-1"
+chamar "T1 depois de remover chave-1" "$T1"
+```
+
+```text
+T1 (chave-1): {"usuario":"u1","kid":"chave-1"}
+{"publicada":"chave-2","assinandoCom":"chave-2"}
+T2 (chave-2), na hora: {"erro":"autenticação necessária"}
+T2 (chave-2), 31 s depois: {"usuario":"u1","kid":"chave-2"}
+T1 (chave-1): {"usuario":"u1","kid":"chave-1"}
+{"publicadas":["chave-2"]}
+T1 depois de remover chave-1: {"usuario":"u1","kid":"chave-1"}
+```
+
+E os logs:
+
+```text
+----- log do emissor -----
+emissor em http://127.0.0.1:4000
+JWKS servido: chave-1
+JWKS servido: chave-1, chave-2
+----- log da api -----
+API em http://127.0.0.1:3000
+401: ERR_JWKS_NO_MATCHING_KEY
+```
+
+Três comportamentos para guardar:
+
+- **`T2, na hora`, 401.** A API tinha buscado o JWKS segundos antes, para validar o `T1`. O `kid` novo caiu dentro do *cooldown* de 30 segundos, e a `jose` recusou sem buscar de novo. Se o passo 2 tivesse sido respeitado, a API já teria a `chave-2` quando o primeiro token com ela chegasse.
+- **`T2, 31 s depois`, 200.** Passado o *cooldown*, o `kid` desconhecido disparou uma busca (a segunda linha do log do emissor), e a chave nova entrou no cache.
+- **`T1 depois de remover`, 200.** A `chave-1` saiu do JWKS, mas continua no cache da API, que só vence 10 minutos depois da última busca. Numa rotação de emergência, essa é a janela em que a chave vazada ainda vale, e a razão para os validadores chamarem `reload()` (ou serem reiniciados) quando a remoção é urgente.
+
+<Callout tipo="atencao">
+Os números (10 minutos e 30 segundos) são os padrões da `jose`. Outras bibliotecas, em Java, .NET ou Go, têm caches e regras próprias. Antes de rotacionar chaves num ambiente com vários serviços, descubra o cache de **cada** validador: o passo 2 tem de esperar mais do que o maior deles.
+</Callout>
+
+## Resumo
+
+- **HS256**: um segredo, quem valida também emite. **RS256/ES256**: a privada emite, a pública só valida e pode ser publicada.
+- O algoritmo se escolhe por **quem precisa validar**: API que emite e valida sozinha, HS256 com segredo forte serve; outros serviços validando, assimétrico.
+- Segredo HS256: **256 bits aleatórios** (RFC 7518), nunca uma senha (RFC 8725). A `jose` não confere o tamanho; RSA abaixo de 2048 bits ela recusa.
+- A chave mora num cofre e chega por ambiente ou arquivo montado. Nunca no Git, nunca como padrão no código. Todas as instâncias que validam usam a mesma chave ou o mesmo JWKS.
+- **`kid`** escolhe a chave; **JWKS** publica as públicas. O `createRemoteJWKSet` guarda em cache por 10 min e só busca de novo por um `kid` desconhecido depois de 30 s.
+- Rotação: publicar, esperar o cache, assinar com a nova, manter a antiga até os tokens expirarem, remover.
+
+<NaReuniao
+  frases={[
+    "Trocar para RS256 não deixa a nossa API mais segura por si: a diferença é quem pode emitir. Se outros serviços vão validar o token, aí sim, eles recebem só a chave pública.",
+    "O segredo do HS256 tem de ter 256 bits aleatórios, gerados com randomBytes. Uma senha bonita não serve, porque quem tem um token testa candidatos offline.",
+    "Para rotacionar, a chave nova entra no JWKS antes de ser usada, e a antiga só sai quando o último token assinado com ela expirar.",
+  ]}
+  mitos={[
+    { mito: "RS256 é sempre mais seguro que HS256.", verdade: "Com chaves adequadas, os dois são fortes. A diferença é quem pode emitir: com RS256, quem valida tem só a pública e não assina; com HS256, quem valida também consegue emitir." },
+    { mito: "Tirar a chave do JWKS invalida na hora os tokens assinados com ela.", verdade: "Os validadores guardam o JWKS em cache (10 minutos, por padrão, na jose) e continuam aceitando a chave removida até o cache vencer ou ser recarregado." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/medio/assinatura-chaves"
+  perguntas={[
+    {
+      enunciado: "O login emite tokens HS256, e três outros serviços vão passar a validar esses tokens. Qual é o problema de entregar o segredo a eles?",
+      alternativas: [
+        { texto: "O HS256 fica mais lento com vários validadores.", explicacao: "O HMAC é barato e cada serviço calcula o seu. Desempenho não é o problema." },
+        { texto: "Nenhum: o segredo só confere a assinatura, e conferir não dá a ninguém o poder de emitir tokens.", explicacao: "No HMAC, conferir e assinar usam a mesma chave e a mesma conta. Quem confere também assina." },
+        { texto: "Qualquer um dos três passa a conseguir emitir tokens válidos, para qualquer usuário.", correta: true, explicacao: "Com HS256, validar e emitir exigem a mesma chave. Um algoritmo assimétrico dá a eles só a pública, que não assina." },
+      ],
+    },
+    {
+      enunciado: "A API sobe com JWT_SEGREDO=\"abc\" e usa a jose 6.2.18 para assinar e validar HS256. O que acontece?",
+      alternativas: [
+        { texto: "A jose recusa a chave na primeira assinatura, como faz com uma chave RSA de menos de 2048 bits.", explicacao: "A recusa de chaves curtas da jose vale para RSA. Para o segredo do HMAC ela não confere tamanho nenhum." },
+        { texto: "Tudo funciona, e qualquer um com um token descobre o segredo offline.", correta: true, explicacao: "A jose aceita o segredo curto, e quem tem um token testa candidatos offline. A RFC 7518 exige 256 bits; conferir isso na inicialização é com você." },
+        { texto: "A jose completa o segredo até 256 bits com bytes aleatórios, e a API funciona com segurança normal.", explicacao: "Se completasse com bytes aleatórios, nenhuma outra instância conseguiria validar os tokens. A jose usa o segredo como ele é." },
+        { texto: "O Node recusa iniciar: o TextEncoder exige 32 bytes.", explicacao: "O TextEncoder converte qualquer texto em bytes, inclusive um de três letras. Não existe esse limite." },
+      ],
+    },
+    {
+      enunciado: "Qual é a ordem que rotaciona a chave de assinatura sem nenhum 401 para usuários legítimos?",
+      alternativas: [
+        { texto: "Assinar com a nova, publicá-la no JWKS logo em seguida e remover a antiga no mesmo deploy.", explicacao: "Os primeiros tokens com o kid novo chegam antes de os validadores terem a chave, e os tokens ainda válidos com a antiga passam a falhar." },
+        { texto: "Remover a antiga, publicar a nova e passar a assinar com ela, tudo no mesmo instante.", explicacao: "Remover a antiga primeiro invalida todos os tokens em circulação, o que só faz sentido numa emergência." },
+        { texto: "Publicar a nova, esperar o cache, assinar com ela e só remover a antiga quando os tokens dela expirarem.", correta: true, explicacao: "Assim nenhum validador recebe um kid que não conhece e nenhum token válido perde a chave antes de expirar." },
+      ],
+    },
+    {
+      enunciado: "A chave-1 vazou e foi removida do JWKS agora. Uma API com createRemoteJWKSet (padrões da jose) validou um token da chave-1 há 2 minutos. O que acontece com o próximo token da chave-1?",
+      alternativas: [
+        { texto: "É aceito até o cache vencer, cerca de 8 minutos depois.", correta: true, explicacao: "O cache dura 10 minutos desde a última busca. Para fechar a janela na hora, os validadores precisam recarregar o JWKS (reload) ou reiniciar." },
+        { texto: "É recusado na hora, porque a jose consulta o JWKS a cada validação para garantir que a chave ainda existe.", explicacao: "A jose guarda o JWKS em cache justamente para não buscar a cada validação." },
+        { texto: "É recusado depois do cooldown de 30 segundos, quando a jose percebe que a chave sumiu.", explicacao: "O cooldown só limita novas buscas por kid desconhecido. A chave-1 ainda está no cache, então nenhuma busca é disparada." },
+      ],
+    },
+  ]}
+/>
