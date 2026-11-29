@@ -1,0 +1,25 @@
+# Correção de referência da etapa 7 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A config do proxy usava o certificado de legado.interno.lab; a nova usa o de api.interno.lab.
+# Atenção: no Compose, "$" literal dentro de content precisa ser escrito "$$".
+configs:
+  nginx-proxy:
+    content: |
+      server {
+          listen 443 ssl;
+          server_name api.interno.lab;
+
+          ssl_certificate     /etc/nginx/certs/api.interno.lab.crt;
+          ssl_certificate_key /etc/nginx/certs/api.interno.lab.key;
+
+          location / {
+              proxy_pass http://api:8080;
+              proxy_set_header Host $$host;
+              proxy_set_header X-Real-IP $$remote_addr;
+              proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+          }
+      }
+services:
+  proxy:
+    configs:
+      - source: nginx-proxy
+        target: /etc/nginx/conf.d/default.conf

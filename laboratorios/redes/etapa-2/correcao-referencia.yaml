@@ -1,0 +1,6 @@
+# Correção de referência da etapa 2 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A api escutava na 3000; passa a escutar na 8080, a porta que o compose publica e os clientes usam.
+services:
+  api:
+    environment:
+      PORT: 8080

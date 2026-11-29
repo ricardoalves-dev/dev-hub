@@ -1,0 +1,437 @@
+---
+titulo: "Proxy reverso e load balancer"
+resumo: "O que fica entre o cliente e a sua aplicação: duas conexões em vez de uma, balanceamento L4 e L7, health checks e sessões presas. Quem gera o 502, o 503 e o 504 e o que cada um diz sobre o upstream, e por que o X-Forwarded-For só vale quando vem de um proxy em que você confia. Com um nginx e duas instâncias locais."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “a API está devolvendo 502”
+
+O painel de erros mostra um pico de `502 Bad Gateway` às 14h. No canal do incidente, alguém escreve: “a API está devolvendo 502, alguém subiu código quebrado?”. O time da API olha os logs e não encontra nenhum `502`, nem nenhuma requisição naquele horário. Meia hora depois, outro pico, agora de `504`, e os logs da API mostram as mesmas requisições terminando com `200`, só que em 40 segundos.
+
+Nas duas situações, quem escreveu o status na resposta não foi a API. Foi o **proxy** que fica na frente dela, contando o que aconteceu quando ele tentou falar com a API. Saber disso muda a primeira pergunta do incidente: em vez de “o que a API devolveu?”, é “o que o proxy viu quando tentou falar com ela?”. E a resposta está no log do proxy, não no da aplicação.
+
+## O conceito: duas conexões, não uma
+
+### O proxy reverso
+
+Um **proxy reverso** recebe a requisição do cliente em nome dos servidores de trás. Do ponto de vista do cliente, ele **é** o servidor: o DNS aponta para ele, o certificado é dele, a conexão termina nele. Do ponto de vista da aplicação, ele é o cliente: abre **outra** conexão até ela, repassa a requisição e devolve a resposta.
+
+São duas conexões independentes, cada uma com o seu TCP, o seu TLS (ou nenhum) e os seus timeouts:
+
+- **cliente → proxy**: o navegador ou o app do usuário fala com o proxy, em geral em HTTPS. O proxy **termina o TLS** aqui: é ele quem tem o certificado e a chave privada.
+- **proxy → upstream**: o proxy fala com a aplicação, que nesse papel se chama **upstream** (ou *backend*, ou *target*). Muitas vezes em HTTP puro, dentro da rede privada.
+
+O nginx, o HAProxy, o Envoy, o Traefik, um *ingress* do Kubernetes, o balanceador da sua nuvem e a CDN são todos proxies reversos. Num caminho real, é comum haver mais de um em sequência: CDN → balanceador → ingress → aplicação.
+
+### O load balancer
+
+Um **load balancer** é um proxy reverso com vários upstreams para o mesmo serviço, que distribui as requisições (ou as conexões) entre eles. Os algoritmos mais comuns são **round-robin** (um para cada, em rodízio), **menos conexões** (*least connections*, para quem está mais livre) e **hash** de algum dado da requisição (IP do cliente, um cookie, o caminho), que manda o mesmo cliente sempre para o mesmo upstream.
+
+Você viu na [aula de camadas](../../basico/camadas/) a diferença entre L4 e L7. Aqui ela pesa:
+
+| | Balanceador **L4** | Balanceador **L7** |
+|---|---|---|
+| O que encaminha | Conexões TCP (ou fluxos UDP) | Requisições HTTP |
+| O que enxerga | IP e porta | Método, caminho, `Host`, headers, cookies |
+| TLS | Repassa os bytes cifrados (*passthrough*), sem ver o conteúdo | Termina o TLS e lê o HTTP |
+| Pode rotear por URL ou header | Não | Sim |
+| Pode adicionar `X-Forwarded-For` | Não: não mexe no HTTP. Usa o *PROXY protocol* para passar o IP do cliente | Sim |
+| Gera `502` e `504` | Não: se o upstream falha, a conexão do cliente é recusada ou cai | Sim |
+| Exemplos | AWS NLB, HAProxy em `mode tcp`, nginx `stream` | AWS ALB, nginx `http`, Envoy, ingress |
+
+Um balanceador L4 que trabalha como proxy (abre uma conexão nova até o upstream, como o HAProxy em `mode tcp`) esconde o IP do cliente; outros, como o AWS NLB, podem encaminhar os pacotes preservando a origem. Quando o IP se perde, o *PROXY protocol*, criado pelo HAProxy, resolve isso mandando uma linha de cabeçalho com o IP e a porta do cliente antes dos bytes da conexão, e exige que o servidor do outro lado esteja configurado para lê-la.
+
+### Health checks
+
+O balanceador precisa saber quais upstreams estão saudáveis, para não mandar tráfego para quem não responde. Existem dois jeitos:
+
+- **Ativo**: o balanceador chama um endpoint (`GET /health`, por exemplo) de cada upstream a cada poucos segundos e tira da rotação quem falha algumas vezes seguidas. É o padrão dos balanceadores de nuvem e do Kubernetes (as *probes*).
+- **Passivo**: o balanceador observa as requisições reais. Se uma tentativa falha (recusa, timeout), ele marca o upstream como indisponível por um tempo. É o que o nginx de código aberto faz, com `max_fails` (padrão 1) e `fail_timeout` (padrão 10 s).
+
+Um health check que responde `200` sem testar nada (nem o banco, nem a dependência principal) tira do balanceador a capacidade de perceber que a instância está quebrada. O contrário também machuca: um health check que testa o banco tira **todas** as instâncias da rotação quando o banco oscila, e aí o balanceador não tem para onde mandar ninguém.
+
+### Sessões presas (*sticky sessions*)
+
+Se a aplicação guarda a sessão do usuário na memória de cada instância, a segunda requisição precisa cair na mesma instância da primeira. O balanceador resolve isso com **afinidade**: um cookie que ele mesmo emite, ou um hash do IP do cliente. Funciona, mas cobra o preço: a carga fica desigual, a instância que cai leva as sessões junto e um deploy derruba usuários logados. A solução preferida é tirar o estado da instância (sessão no Redis, no banco ou num token) e deixar o balanceador livre.
+
+### Quem gera cada status
+
+Quando o proxy não consegue uma resposta válida do upstream, ele mesmo escreve um status para o cliente. Os três que você vai ver:
+
+| Status | Quem gera | O que aconteceu | Como aparece no log do nginx |
+|---|---|---|---|
+| `502 Bad Gateway` | O proxy | Ele **não recebeu uma resposta válida**: o upstream recusou a conexão, fechou ou resetou antes de responder, mandou algo que não é HTTP, ou o TLS até ele falhou | `connect() failed (111: Connection refused)`, `upstream prematurely closed connection`, `no live upstreams` |
+| `504 Gateway Timeout` | O proxy | O upstream **não respondeu a tempo**: a conexão não abriu dentro do *connect timeout*, ou abriu e a resposta não veio dentro do *read timeout* | `upstream timed out (110: Operation timed out)` |
+| `503 Service Unavailable` | A aplicação ou o balanceador | O serviço está **indisponível de propósito ou sem capacidade**: a aplicação está em manutenção ou sobrecarregada (pode vir com `Retry-After`), ou o balanceador não tem nenhum upstream disponível | Depende de quem gerou |
+
+Alguns detalhes que separam quem entende de quem repete:
+
+- **“502 é do proxy” quer dizer “é de quem estava fazendo papel de gateway”.** Se a sua API chama o serviço de pagamentos e repassa a falha dele como `502`, ela é o gateway daquela vez. O header `Server` e o corpo da resposta (a página padrão do nginx, o JSON do balanceador da nuvem) costumam dizer quem escreveu o erro.
+- **No `504`, a aplicação pode ter terminado com sucesso.** O proxy desiste depois do `read timeout` e devolve `504`; a aplicação, que não sabe disso, termina o trabalho e registra `200` no log dela. É o caso do incidente lá de cima: os dois logs estão certos, cada um sobre a sua conexão.
+- **`502` esporádico com keep-alive é clássico.** O proxy guarda conexões abertas com o upstream para reaproveitar. Se a aplicação fecha uma conexão ociosa no mesmo instante em que o proxy a reutiliza, a requisição encontra a conexão fechada e vira `502`. A regra é que o tempo de keep-alive ocioso da aplicação seja **maior** que o do proxy, para que quem feche primeiro seja sempre o proxy.
+- **Os balanceadores de nuvem têm nomes e páginas próprios**, mas a lógica é a mesma. O AWS ALB, por exemplo, devolve `503` quando o *target group* não tem nenhum *target* registrado (e, se todos estão registrados mas falhando no health check, ele “falha aberto” e manda tráfego para todos assim mesmo); o nginx, sem nenhum upstream disponível, devolve `502` com `no live upstreams` no log. Leia a documentação de erros do balanceador que você usa.
+
+### De onde veio a requisição: `X-Forwarded-For`
+
+Como o proxy abre uma conexão nova, a aplicação vê o **IP do proxy** como origem de todas as requisições. Rate limit por IP, log de auditoria e geolocalização ficam inúteis. Para não perder a informação, um proxy L7 adiciona headers:
+
+- **`X-Forwarded-For`**: a lista de IPs por onde a requisição passou, um por proxy. Cada proxy **acrescenta à direita** o IP de quem conectou nele: `X-Forwarded-For: cliente, proxy1, proxy2`.
+- **`X-Forwarded-Proto`**: o esquema que o cliente usou (`https`), já que entre o proxy e a aplicação pode ser HTTP puro. A aplicação usa esse header para saber em que esquema a requisição original chegou, por exemplo para montar URLs absolutas.
+- **`X-Forwarded-Host`**: o `Host` original, quando o proxy troca o `Host` para falar com o upstream.
+
+Esses três são uma convenção, não um padrão. O padrão é o header **`Forwarded`** (RFC 7239), que junta tudo num formato só: `Forwarded: for=203.0.113.7;proto=https;host=loja.exemplo.com`, com IPv6 entre aspas e colchetes (`for="[2001:db8::1]"`). Ele é menos usado que os `X-Forwarded-*`, mas aparece em alguns proxies e frameworks.
+
+O ponto que mais se erra: **o cliente pode mandar o `X-Forwarded-For` que quiser**. O proxy não apaga o que veio, só acrescenta. Então o primeiro IP da lista (o da esquerda) é o que o cliente **disse**, não o que ele é. A regra para confiar:
+
+1. Leia a lista **da direita para a esquerda**.
+2. Pule os IPs dos proxies que você conhece e controla (o seu balanceador, a sua CDN).
+3. O primeiro IP que **não** é um proxy seu é o cliente. Tudo o que estiver à esquerda dele pode ser inventado.
+
+Os frameworks fazem isso se você disser quais proxies são confiáveis: o `set_real_ip_from` com `real_ip_recursive on` no nginx, o `trust proxy` no Express, `ForwardedHeaders` com `KnownProxies` no ASP.NET Core, o `ProxyFix` no Flask. Configurar para “confiar em todo mundo” é o mesmo que deixar o cliente escolher o próprio IP. E a aplicação só deve aceitar conexões vindas do proxy: se ela também estiver acessível direto, qualquer um fala com ela mandando o `X-Forwarded-For` que quiser, sem proxy nenhum no meio.
+
+## A analogia: a recepção da empresa
+
+O proxy reverso é a recepção. O visitante (o cliente) só fala com a recepcionista, que liga para o ramal do setor (o upstream) e repassa o pedido. Se o ramal dá ocupado ou cai a ligação no meio, a recepcionista volta e diz: “não consegui falar com eles” (`502`). Se o setor atende, diz “um momento” e não volta mais, depois de um tempo ela desiste: “eles não responderam” (`504`). Se o setor avisou que está fechado para inventário, ela diz “o setor não está atendendo hoje” (`503`).
+
+Em nenhum dos três casos o setor disse algo errado para o visitante: quem falou foi a recepção. E o crachá que ela entrega ao setor, com “visitante: Fulano”, só vale porque foi ela quem preencheu. Se o visitante chega com um crachá já escrito à mão, a recepção acrescenta o nome verdadeiro **embaixo**, e o setor tem que ler a última linha, a que a recepção escreveu.
+
+## O diagrama: duas conexões e onde cada erro nasce
+
+```text
+ cliente                     proxy reverso / load balancer              upstreams
+ 203.0.113.7                 (termina o TLS)
+
+   ── conexão 1 (HTTPS) ──▶  ┌──────────────────────┐  ── conexão 2 (HTTP) ──▶  app1 :8000
+                             │ escolhe um upstream  │                          app2 :8000
+   ◀── resposta ───────────  │ adiciona             │  ◀───────────────────────
+                             │ X-Forwarded-For:     │
+                             │   203.0.113.7        │
+                             └──────────────────────┘
+
+ o que o proxy vê na conexão 2           o que ele devolve na conexão 1
+ ─────────────────────────────           ──────────────────────────────
+ resposta HTTP válida                    a própria resposta (200, 404, 500...)
+ RST: ninguém escuta (refused)           502
+ conexão fechada antes da resposta       502
+ resposta que não é HTTP                 502
+ nenhum upstream disponível              502 no nginx (503 no ALB sem targets)
+ conexão não abre a tempo                504
+ resposta não chega no read timeout      504
+```
+
+## Na prática: um nginx na frente de duas instâncias
+
+Vamos montar o caminho do diagrama: duas instâncias de uma aplicação mínima em Python e um nginx balanceando entre elas. A aplicação responde quem a atendeu, de que IP veio a conexão e o `X-Forwarded-For` que recebeu. Ela tem duas rotas de defeito: `/lento`, que demora 10 segundos, e `/quebra`, que fecha a conexão sem responder.
+
+<Callout tipo="atencao">
+Rode os comandos desta seção num terminal bash: Linux, macOS, WSL ou Git Bash no Windows. O script vai entre aspas simples e a configuração do nginx vai por *heredoc*, que o PowerShell não tem.
+</Callout>
+
+### 1. As duas instâncias
+
+```bash
+docker network create aula-proxy
+
+for n in app1 app2; do
+  docker run -d --name $n --hostname $n --network aula-proxy nicolaka/netshoot:v0.16 sleep infinity
+done
+
+APP='
+import socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class App(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/quebra":
+            self.connection.close()
+            return
+        if self.path == "/lento":
+            time.sleep(10)
+        xff = self.headers.get("X-Forwarded-For")
+        corpo = (
+            f"atendido por: {socket.gethostname()}\n"
+            f"conexao vinda de: {self.client_address[0]}\n"
+            f"X-Forwarded-For: {xff}\n"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+ThreadingHTTPServer(("0.0.0.0", 8000), App).serve_forever()
+'
+
+for n in app1 app2; do docker exec -d $n python3 -u -c "$APP"; done
+```
+
+Os containers rodam `sleep infinity`, e a aplicação sobe à parte com `docker exec -d`. Assim, mais adiante, dá para matar só o processo da aplicação e deixar o container de pé, como acontece quando uma aplicação trava ou morre dentro de um container que o Docker ainda mostra como `Up`.
+
+### 2. O proxy
+
+```bash
+docker run -d --name proxy --network aula-proxy nginx:1.28.0-alpine
+
+docker exec -i proxy sh -c 'cat > /etc/nginx/conf.d/default.conf' <<'EOF'
+upstream app {
+    zone app 64k;
+    server app1:8000;
+    server app2:8000;
+}
+
+server {
+    listen 80;
+
+    location / {
+        proxy_pass http://app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+    }
+}
+EOF
+
+docker exec proxy nginx -s reload
+```
+
+O bloco `upstream` lista as duas instâncias; o padrão é round-robin. O `zone` faz os processos do nginx dividirem o estado do balanceamento (sem ele, cada processo faz o próprio rodízio, e o resultado parece aleatório). O `$proxy_add_x_forwarded_for` pega o `X-Forwarded-For` que chegou e acrescenta o IP de quem conectou. E os dois timeouts estão curtos de propósito: 2 segundos para abrir a conexão com o upstream, 3 para a resposta começar a chegar.
+
+Num **segundo terminal**, abra o kit na mesma rede. Os comandos com `curl` daqui em diante rodam nele; os `docker` continuam no primeiro:
+
+```bash
+docker run --rm -it --network aula-proxy nicolaka/netshoot:v0.16
+```
+
+### 3. Balanceamento e o IP que a aplicação vê
+
+```bash
+for i in 1 2 3 4; do curl -s http://proxy/ | head -1; done
+```
+
+```text
+atendido por: app1
+atendido por: app2
+atendido por: app1
+atendido por: app2
+```
+
+Rodízio. Agora a resposta inteira:
+
+```bash
+curl -s http://proxy/
+ip -4 -br addr show eth0
+```
+
+```text
+atendido por: app1
+conexao vinda de: 172.19.0.4
+X-Forwarded-For: 172.19.0.5
+eth0@if1258      UP             172.19.0.5/16
+```
+
+A conexão que a aplicação recebeu veio de `172.19.0.4`, o IP do **proxy**. O IP do kit, `172.19.0.5`, só chegou à aplicação porque o proxy o escreveu no `X-Forwarded-For`. (Os IPs variam; compare os do seu ambiente com `docker inspect`.)
+
+### 4. O `X-Forwarded-For` inventado
+
+```bash
+curl -s -H 'X-Forwarded-For: 192.0.2.66' http://proxy/ | tail -1
+```
+
+```text
+X-Forwarded-For: 192.0.2.66, 172.19.0.5
+```
+
+O cliente mandou `192.0.2.66` e o proxy **acrescentou** o IP real à direita. Uma aplicação que lê o primeiro IP da lista acredita que a requisição veio de `192.0.2.66`. A aplicação recebeu a conexão do nginx, que é confiável, então o último IP da lista, o que o nginx escreveu, vale: o cliente é `172.19.0.5`. Se houvesse outro proxy seu antes do nginx, o IP dele estaria nessa posição, e você o pularia para chegar ao cliente.
+
+### 5. `502`: o upstream fechou sem responder
+
+```bash
+curl -si http://proxy/quebra | head -2
+```
+
+```text
+HTTP/1.1 502 Bad Gateway
+Server: nginx/1.28.0
+```
+
+O `Server: nginx` já denuncia quem escreveu o erro. No primeiro terminal, leia o log do proxy:
+
+```bash
+docker logs proxy 2>&1 | grep upstream | tail -4
+```
+
+```text
+[error] 29#29: *1 upstream prematurely closed connection while reading response header from upstream, ..., request: "GET /quebra HTTP/1.1", upstream: "http://172.19.0.2:8000/quebra", ...
+[warn] 29#29: *1 upstream server temporarily disabled while reading response header from upstream, ...
+[error] 29#29: *1 upstream prematurely closed connection while reading response header from upstream, ..., upstream: "http://172.19.0.3:8000/quebra", ...
+[warn] 29#29: *1 upstream server temporarily disabled while reading response header from upstream, ...
+```
+
+(Linhas resumidas.) Duas coisas aparecem aqui. Primeiro, a causa exata: o upstream **fechou a conexão** antes de mandar os headers da resposta. Segundo, o nginx **tentou as duas instâncias**: como `GET` é idempotente, quando uma tentativa falha ele repassa a mesma requisição ao próximo upstream (é o `proxy_next_upstream`, ligado por padrão para erros e timeouts; para `POST` ele não repete). As duas falharam, e o health check passivo tirou as duas da rotação por 10 segundos.
+
+**Espere uns 10 segundos** antes do próximo passo, para elas voltarem.
+
+### 6. `504`: o upstream não respondeu a tempo
+
+```bash
+curl -s -o /dev/null -w '%{http_code} em %{time_total}s\n' http://proxy/lento
+```
+
+```text
+504 em 6.007627s
+```
+
+```bash
+docker logs proxy 2>&1 | grep 'timed out' | tail -2
+```
+
+```text
+[error] 30#30: *4 upstream timed out (110: Operation timed out) while reading response header from upstream, ..., upstream: "http://172.19.0.2:8000/lento", ...
+[error] 30#30: *4 upstream timed out (110: Operation timed out) while reading response header from upstream, ..., upstream: "http://172.19.0.3:8000/lento", ...
+```
+
+A conexão abriu, a requisição foi entregue, e a resposta não começou em 3 segundos (o `proxy_read_timeout`). Seis segundos no total porque, de novo, o nginx tentou a segunda instância. Repare que as duas instâncias continuam processando: daqui a alguns segundos, cada uma termina o `sleep` e tenta responder para uma conexão que o proxy já abandonou. No log da aplicação, essa requisição terminaria bem. Para o usuário, foi um `504`.
+
+Espere de novo uns 10 segundos.
+
+### 7. Uma instância morre, depois as duas
+
+No primeiro terminal, mate só o processo da aplicação na `app2`. O container continua de pé:
+
+```bash
+docker exec app2 pkill python3
+docker ps --filter name=app --format '{{.Names}} {{.Status}}'
+```
+
+```text
+app2 Up About a minute
+app1 Up About a minute
+```
+
+No kit:
+
+```bash
+for i in 1 2 3 4; do curl -s -o /dev/null -w '%{http_code} ' http://proxy/; curl -s http://proxy/ | head -1; done
+```
+
+```text
+200 atendido por: app1
+200 atendido por: app1
+200 atendido por: app1
+200 atendido por: app1
+```
+
+Nenhum erro para o cliente. O log do proxy mostra por quê:
+
+```text
+[error] 31#31: *7 connect() failed (111: Connection refused) while connecting to upstream, ..., upstream: "http://172.19.0.3:8000/", ...
+[warn] 31#31: *7 upstream server temporarily disabled while connecting to upstream, ...
+```
+
+A conexão com a `app2` foi **recusada** (um RST, como na [aula de TCP e UDP](../../basico/tcp-udp/)), o nginx repassou a requisição para a `app1` e tirou a `app2` da rotação. É o balanceamento fazendo o trabalho dele: a falha de uma instância não chega ao usuário. Agora mate a outra:
+
+```bash
+docker exec app1 pkill python3
+```
+
+```bash
+curl -si http://proxy/ | head -1
+```
+
+```text
+HTTP/1.1 502 Bad Gateway
+```
+
+```text
+[error] 29#29: *24 connect() failed (111: Connection refused) while connecting to upstream, ..., upstream: "http://172.19.0.2:8000/", ...
+[error] 29#29: *24 no live upstreams while connecting to upstream, ..., upstream: "http://app/", ...
+```
+
+Não sobrou ninguém: recusa na última instância e `no live upstreams`. Para confirmar do **ponto de vista do proxy**, rode um teste de dentro da pilha de rede dele (no primeiro terminal):
+
+```bash
+docker run --rm --network container:proxy nicolaka/netshoot:v0.16 curl -sS -m 3 http://app1:8000/
+```
+
+```text
+curl: (7) Failed to connect to app1:8000 after 0 ms: Could not connect to server
+```
+
+Esse é o teste que separa as hipóteses num `502` real: do proxy até o upstream, no endereço e na porta que estão **na configuração do proxy**, a conexão abre? A recusa pode ser processo morto, como aqui, mas também aplicação escutando só no `127.0.0.1`, numa porta diferente da configurada, ou um `proxy_pass` apontando para o lugar errado. O log do proxy diz o endereço exato que ele tentou; confira-o contra onde a aplicação realmente escuta.
+
+### 8. Limpe
+
+Digite `exit` no kit e rode:
+
+```bash
+docker rm -f proxy app1 app2
+docker network rm aula-proxy
+```
+
+O [laboratório](../../projeto/) tem chamados com um proxy no caminho. Antes de abrir o código da aplicação, leia o log do proxy e repita a requisição de dentro dele, contra o upstream que está configurado.
+
+## Resumo
+
+- Um **proxy reverso** cria **duas conexões**: cliente → proxy (onde o TLS costuma terminar) e proxy → upstream, cada uma com os seus timeouts.
+- Um **load balancer** distribui entre upstreams. **L4** encaminha conexões TCP e não lê HTTP; **L7** lê e roteia requisições, adiciona headers e gera `502` e `504`.
+- **Health checks** ativos chamam um endpoint; passivos observam as falhas reais. **Sessões presas** resolvem estado em memória, ao custo de carga desigual e sessões perdidas.
+- **`502`**: o proxy não recebeu resposta válida (recusa, conexão fechada, resposta inválida). **`504`**: o upstream não respondeu a tempo, e a aplicação pode ter terminado com `200` mesmo assim. **`503`**: indisponível de propósito ou sem capacidade.
+- O **`X-Forwarded-For`** é acrescentado pela direita e o cliente controla o que vem antes. Confie só no que os seus proxies escreveram, lendo da direita para a esquerda. O padrão formal é o `Forwarded` (RFC 7239).
+
+<NaReuniao
+  frases={[
+    "Esse 502 é o proxy dizendo que não conseguiu resposta da API; o log dele mostra connection refused para o upstream, então a pergunta é se a API está escutando no endereço e na porta que o proxy usa.",
+    "O 504 veio do balanceador, com read timeout de 30 s; a requisição levou 40 s e a API registrou 200. Ou o endpoint fica mais rápido, ou vira assíncrono; aumentar o timeout só esconde.",
+    "O rate limit está usando o primeiro IP do X-Forwarded-For, que o cliente controla. Precisamos ler da direita e confiar só nos IPs do nosso balanceador.",
+  ]}
+  mitos={[
+    { mito: "502 e 504 são erro da API.", verdade: "São do proxy falando sobre o upstream: 502 é “não recebi uma resposta válida” (recusa, conexão fechada, resposta inválida), 504 é “não respondeu a tempo”. A API muitas vezes nem registra a requisição, ou registra 200." },
+    { mito: "O X-Forwarded-For mostra o IP real do cliente.", verdade: "Mostra o que cada salto escreveu, e o cliente pode escrever o que quiser no começo da lista. Só os IPs acrescentados pelos seus proxies, lidos da direita, são confiáveis." },
+    { mito: "Um balanceador L4 resolve o roteamento por caminho da URL.", verdade: "O L4 só vê IP e porta; com TLS, nem consegue ler o HTTP. Rotear por caminho, host ou header exige um balanceador L7." },
+  ]}
+/>
+
+<Quiz
+  id="redes/avancado/proxy-reverso-load-balancer"
+  perguntas={[
+    {
+      enunciado: "Os usuários recebem 504 numa rota de relatório. Os logs da API mostram essas mesmas requisições terminando com 200 em cerca de 45 s. O que explica os dois registros?",
+      alternativas: [
+        { texto: "A API respondeu 504 ao cliente e, por um erro no logger, registrou 200 no próprio log.", explicacao: "Nada indica erro no log. O 504 nem foi escrito pela API." },
+        { texto: "O read timeout do proxy é menor que 45 s: ele desistiu antes de a API terminar.", correta: true, explicacao: "São duas conexões. O proxy fala com o cliente; a API, com o proxy. Cada log está certo sobre a sua conexão." },
+        { texto: "A conexão TCP entre cliente e proxy foi recusada depois de 45 s.", explicacao: "Recusa chega na hora, com RST, e não vira 504. O 504 é timeout do upstream." },
+        { texto: "O certificado do proxy expirou no meio da requisição.", explicacao: "Um certificado inválido falha no handshake, antes de qualquer status HTTP." },
+      ],
+    },
+    {
+      enunciado: "O log do nginx mostra connect() failed (111: Connection refused) while connecting to upstream, e o cliente recebe 502. Qual é o próximo passo mais útil?",
+      alternativas: [
+        { texto: "Procurar a exceção no log da API, que devolveu 502.", explicacao: "A API não chegou a receber a requisição: a conexão até ela foi recusada." },
+        { texto: "Aumentar o proxy_read_timeout, porque a API está lenta demais para responder dentro do prazo.", explicacao: "Recusa não é lentidão: a conexão nem abriu. Mais tempo de leitura não muda nada." },
+        { texto: "Testar, de dentro do proxy, o endereço e a porta que aparecem no log.", correta: true, explicacao: "Recusa quer dizer que o pacote chegou e ninguém escuta ali: processo morto, porta diferente, bind só no 127.0.0.1 ou upstream configurado errado. Compare com onde a API realmente escuta." },
+      ],
+    },
+    {
+      enunciado: "Uma requisição chega à aplicação numa conexão vinda de 203.0.113.5, o único balanceador da empresa, com X-Forwarded-For: 10.1.1.1, 198.51.100.20. Qual IP deve ser tratado como o cliente?",
+      alternativas: [
+        { texto: "198.51.100.20, o último da lista, o IP que o balanceador acrescentou.", correta: true, explicacao: "O balanceador é confiável e acrescentou à direita o IP de quem conectou nele: 198.51.100.20. Tudo à esquerda disso veio do cliente e pode ser inventado." },
+        { texto: "10.1.1.1, o primeiro da lista, que identifica o cliente original da requisição.", explicacao: "O primeiro é o que o cliente mandou no header. Qualquer um pode colocar um IP privado ali para parecer interno." },
+        { texto: "203.0.113.5, o IP da conexão que chegou à aplicação.", explicacao: "Esse é o seu próprio balanceador, que fez a conexão. Ele não é o cliente." },
+        { texto: "Nenhum: o X-Forwarded-For nunca é confiável.", explicacao: "A parte escrita pelos seus proxies é confiável. O que não se pode é acreditar no que veio antes deles." },
+      ],
+    },
+    {
+      enunciado: "O time quer rotear /api para um serviço e /admin para outro, atrás do mesmo domínio em HTTPS. Que tipo de balanceador isso exige?",
+      alternativas: [
+        { texto: "Um L4 com sessões presas, que manda cada caminho para a mesma instância.", explicacao: "Afinidade prende o cliente a uma instância, não um caminho a um serviço. E o L4 não vê caminhos." },
+        { texto: "Um L7, que termina o TLS e lê o caminho da requisição.", correta: true, explicacao: "Só lendo o HTTP dá para ver o caminho. Com o TLS cifrado, um L4 nem enxerga a URL." },
+        { texto: "Qualquer um: o caminho viaja em texto no SNI.", explicacao: "O SNI leva só o nome do host. O caminho vai cifrado dentro do TLS." },
+      ],
+    },
+  ]}
+/>

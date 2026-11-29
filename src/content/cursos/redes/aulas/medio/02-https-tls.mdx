@@ -1,0 +1,379 @@
+---
+titulo: "HTTPS e TLS"
+resumo: "O que o TLS garante, como um certificado é validado (nome, validade, cadeia até uma raiz confiável), para que serve o SNI, quanto custa o handshake e o que fica visível para quem está no caminho. Com openssl s_client e uma PKI local para provocar cada erro."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “no navegador funciona”
+
+A integração com o parceiro para de funcionar depois que eles renovaram o certificado. O serviço em Java registra `PKIX path building failed`; o script em Python, `CERTIFICATE_VERIFY_FAILED`; o `curl`, `unable to get local issuer certificate`. Alguém abre a URL no Chrome, vê o cadeado e conclui: “o certificado está certo, o problema é do nosso lado”. Outro sugere desligar a verificação “só até resolver”.
+
+As duas conclusões estão erradas, e as duas aparecem em toda empresa. Para não cair nelas, é preciso saber o que exatamente o cliente confere num certificado, de onde vem a confiança e o que o handshake mostra quando algo falha.
+
+## O conceito: o que o TLS faz
+
+Na [aula de camadas](../../basico/camadas/) você viu que HTTPS é HTTP dentro de uma conexão **TLS**, sobre TCP. O TLS entrega três garantias:
+
+- **Confidencialidade**: quem está no caminho não lê o conteúdo.
+- **Integridade**: ninguém altera os bytes sem que o outro lado perceba.
+- **Autenticidade do servidor**: você está falando com quem tem o direito de usar aquele nome, e não com alguém no meio do caminho.
+
+As duas primeiras vêm da criptografia combinada no handshake. A terceira vem do **certificado**, e é nela que moram quase todos os erros.
+
+### O certificado
+
+Um certificado é um documento assinado que diz: “a chave pública X pertence a quem controla o nome Y, de tal data a tal data”. Os campos que o cliente confere:
+
+| Campo | O que o cliente verifica |
+|---|---|
+| **Subject Alternative Name (SAN)** | O nome que você pediu (`api.exemplo.com`) está na lista. Navegadores ignoram o `CN` do subject e só olham o SAN, então o nome precisa estar no SAN |
+| **Validade** (`notBefore`, `notAfter`) | A data de agora está dentro do intervalo |
+| **Emissor e assinatura** | Quem assinou é uma autoridade certificadora (CA) em que o cliente confia, direta ou indiretamente |
+
+Um curinga cobre **um nível**: `*.exemplo.com` vale para `api.exemplo.com`, mas não para `exemplo.com` nem para `v2.api.exemplo.com`.
+
+### A cadeia e o repositório de confiança
+
+Ninguém assina certificados de servidor diretamente com a chave de uma **raiz**: ela fica guardada offline. A raiz assina uma ou mais **intermediárias**, e uma intermediária assina o certificado do servidor (a **folha**). A validação sobe a cadeia:
+
+1. A folha foi assinada pela intermediária?
+2. A intermediária foi assinada pela raiz?
+3. A raiz está no **repositório de confiança** (*trust store*) do cliente?
+
+Dois detalhes explicam metade dos incidentes:
+
+- **Quem manda a intermediária é o servidor.** O cliente só tem as raízes. Se o servidor for configurado só com a folha, a cadeia fica incompleta. Navegadores costumam contornar isso (trazem uma lista de intermediárias conhecidas ou baixam a que falta pelo endereço que vem dentro do certificado); `curl`, Java, Python e Node, em geral, não. Daí o “no navegador funciona”.
+- **Cada runtime tem o seu repositório.** O navegador usa o do sistema ou o próprio; o Java usa o `cacerts` da JDK; o Node traz uma lista embutida; o `requests` do Python usa o pacote `certifi`; dentro de um container, vale o pacote `ca-certificates` da imagem. Uma CA interna da empresa instalada no seu Windows não está, automaticamente, em nenhum desses.
+
+### SNI: qual certificado mandar
+
+Um mesmo IP costuma servir muitos sites (pense numa CDN). No HTTP, o servidor sabe qual site você quer pelo header `Host`, mas no HTTPS esse header só chega **depois** do handshake, cifrado. E o servidor precisa escolher o certificado **durante** o handshake.
+
+A solução é o **SNI** (*Server Name Indication*): o cliente põe o nome do site na primeira mensagem do handshake, o `ClientHello`. Essa mensagem vai **em texto claro**, porque ainda não há chave combinada. Uma extensão mais recente, o **ECH** (*Encrypted Client Hello*), cifra esse nome, mas só funciona quando servidor, cliente e DNS a suportam; hoje, o normal ainda é o SNI visível.
+
+### O handshake e o custo em idas e voltas
+
+No **TLS 1.3**, o cliente já manda no `ClientHello` a sua parte da troca de chaves. O servidor responde com a dele, o certificado e a prova de que tem a chave privada, tudo de uma vez. Resultado: **uma ida e volta** (1-RTT) depois do TCP, e o cliente já pode mandar o HTTP. No **TLS 1.2**, eram duas.
+
+Numa reconexão, o TLS 1.3 permite o **0-RTT**: o cliente manda dados junto com o primeiro pacote, usando uma chave de uma sessão anterior. O preço é que esses dados podem ser **reenviados** por um atacante (*replay*), então servidores só aceitam 0-RTT para requisições idempotentes, quando aceitam.
+
+Outra mudança do 1.3: o certificado do servidor passou a ir **cifrado**. No TLS 1.2, ele atravessava a rede legível.
+
+### O que quem está no caminho vê
+
+| Visível na rede | Cifrado |
+|---|---|
+| IP e porta de origem e de destino | Método, caminho e query string |
+| O nome do site no SNI (sem ECH) | Todos os headers, inclusive `Host`, `Cookie` e `Authorization` |
+| A consulta DNS pelo nome (a não ser com DNS cifrado, como DoH) | O corpo da requisição e da resposta |
+| Tamanho e horário dos pacotes | O status da resposta |
+
+Ou seja: quem observa a rede sabe que você acessou `banco.com`, mas não que página, com que dados.
+
+## A analogia: o crachá com assinatura reconhecida
+
+O certificado é um crachá: “Fulano, da empresa X, válido até dezembro”. Você confere três coisas: o nome no crachá é o de quem você procurava (SAN), a data não passou (validade) e a assinatura é de alguém que você reconhece. Você não conhece o gerente que assinou o crachá, mas ele traz uma carta de apresentação assinada pela diretoria, que você conhece (a intermediária assinada pela raiz). Se o visitante esquece a carta em casa, a recepção mais experiente (o navegador) às vezes lembra dele de outra visita; a portaria nova (o `curl`, o Java) barra.
+
+O SNI é dizer à recepcionista do prédio, em voz alta, com que empresa você vai falar, para ela chamar a pessoa certa. Todo mundo no saguão escuta o nome da empresa; a conversa em si acontece numa sala fechada.
+
+## O diagrama: handshake TLS 1.3 e cadeia
+
+```text
+ cliente                                                servidor
+
+ TCP: SYN / SYN-ACK / ACK  ───────────────────────────▶  (1 RTT)
+
+ ClientHello  ────────────────────────────────────────▶
+   em claro: SNI=api.exemplo.com, ALPN=h2,http/1.1,
+             a parte do cliente na troca de chaves
+              ◀──────────────────────────────────────── ServerHello (em claro)
+                                                        + cifrado: certificado,
+                                                          prova da chave, Finished
+ Finished + GET /pedidos (cifrado)  ──────────────────▶  (1 RTT de TLS)
+              ◀──────────────────────────────────────── 200 OK (cifrado)
+
+
+ validação da cadeia, feita pelo cliente:
+
+ [ folha: CN=api.exemplo.com ]  enviada pelo servidor
+        │ assinada por
+ [ intermediária ]              enviada pelo servidor (se ele estiver bem configurado)
+        │ assinada por
+ [ raiz ]                       já instalada no repositório de confiança do cliente
+```
+
+## Na prática: lendo e quebrando certificados
+
+Abra o kit:
+
+```bash
+docker run --rm -it nicolaka/netshoot:v0.16
+```
+
+### 1. A cadeia de um site real
+
+```bash
+openssl s_client -connect example.com:443 -servername example.com </dev/null
+```
+
+O `-connect` diz para onde abrir a conexão TCP; o `-servername` é o nome que vai no SNI (as versões atuais do `openssl` mandam o nome do `-connect` por padrão, mas deixar explícito evita surpresa quando você conecta por IP). O `</dev/null` fecha a conexão depois do handshake. Saída resumida (a cadeia e as datas mudam com o tempo):
+
+```text
+depth=3 C=US, O=SSL Corporation, CN=SSL.com TLS ECC Root CA 2022
+verify return:1
+depth=2 C=US, O=SSL Corporation, CN=SSL.com TLS Transit ECC CA R2
+verify return:1
+depth=1 C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3
+verify return:1
+depth=0 CN=example.com
+verify return:1
+---
+Certificate chain
+ 0 s:CN=example.com
+   i:C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3
+   v:NotBefore: Nov 24 23:48:34 2026 GMT; NotAfter: Feb 22 23:53:08 2027 GMT
+ 1 s:C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3
+   i:C=US, O=SSL Corporation, CN=SSL.com TLS Transit ECC CA R2
+...
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Protocol: TLSv1.3
+Verify return code: 0 (ok)
+```
+
+Leia em duas partes. As linhas `depth=` são a **validação**, da raiz (`depth=3`) até a folha (`depth=0`), cada uma com `verify return:1` (aprovada). O bloco `Certificate chain` é o que o **servidor mandou**: em cada item, `s:` é o dono (*subject*) e `i:` é quem assinou (*issuer*); o `i:` de um é o `s:` do seguinte. No fim, a versão do TLS e o veredito: `Verify return code: 0 (ok)`.
+
+Para ver os campos que importam do certificado da folha:
+
+```bash
+openssl s_client -connect example.com:443 -servername example.com </dev/null 2>/dev/null \
+  | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+```
+
+```text
+subject=CN=example.com
+issuer=C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3
+notBefore=Nov 24 23:48:34 2026 GMT
+notAfter=Feb 22 23:53:08 2027 GMT
+X509v3 Subject Alternative Name:
+    DNS:example.com, DNS:*.example.com
+```
+
+Esse é o comando para responder “quando vence o certificado?” e “ele vale para esse nome?” sem abrir o navegador.
+
+### 2. Sem SNI
+
+```bash
+openssl s_client -connect example.com:443 -noservername </dev/null
+```
+
+```text
+CONNECTED(00000003)
+...:error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure:...:SSL alert number 40
+---
+no peer certificate available
+```
+
+A conexão TCP abriu (`CONNECTED`), mas o servidor encerrou o handshake: sem o SNI, ele não sabe qual dos muitos sites daquele IP você quer, e não manda certificado nenhum. Outros servidores, em vez de recusar, mandam um certificado padrão, e aí o erro aparece como nome que não confere.
+
+### 3. O que fica visível na rede
+
+Capture o tráfego de DNS e HTTPS enquanto o `curl` pede uma URL com um “segredo” na query. O `tcpdump` roda em segundo plano (`&`) gravando num arquivo; o `--immediate-mode` faz ele gravar cada pacote assim que chega, e o `kill %1; wait` o encerra e espera o arquivo fechar:
+
+```bash
+tcpdump --immediate-mode -i eth0 -w /tmp/https.pcap 'port 53 or port 443' 2>/dev/null &
+sleep 1
+curl -s -o /dev/null 'https://example.com/pedidos?token=segredo'
+kill %1; wait
+
+tshark -r /tmp/https.pcap -Y 'dns.flags.response == 0 or tls.handshake.type == 1' \
+  -T fields -e ip.dst -e dns.qry.name -e tls.handshake.extensions_server_name 2>/dev/null
+tshark -r /tmp/https.pcap -Y 'frame contains "segredo"' 2>/dev/null | wc -l
+```
+
+```text
+192.168.65.7	example.com
+192.168.65.7	example.com
+172.66.147.243		example.com
+0
+```
+
+O `tshark` (a versão de terminal do Wireshark) filtrou as consultas DNS e o `ClientHello` (`tls.handshake.type == 1`). As duas primeiras linhas são as consultas DNS (A e AAAA) por `example.com`; a terceira é o `ClientHello` para o IP do site, com `example.com` no SNI. A última linha conta os pacotes que contêm o texto `segredo`: zero. O caminho e a query viajaram cifrados. (O IP do servidor DNS depende do seu ambiente; no Docker Desktop é o `192.168.65.7`.)
+
+Troque `https` por `http` e a porta `443` por `80` e repita: a contagem vira `1`, porque a URL inteira, query incluída, atravessou a rede legível.
+
+### 4. Uma PKI local para provocar os erros
+
+Agora vamos criar uma raiz, uma intermediária e certificados de servidor, e subir três servidores TLS de teste com o `openssl s_server`. Ainda dentro do kit:
+
+```bash
+cd /tmp
+echo '127.0.0.1 api.interno outro.interno' >> /etc/hosts
+
+# raiz
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout raiz.key -out raiz.crt -days 30 -subj '/CN=Raiz da Aula'
+
+# intermediária, assinada pela raiz
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > ca.ext
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout inter.key -out inter.csr -subj '/CN=Intermediaria da Aula'
+openssl x509 -req -in inter.csr -CA raiz.crt -CAkey raiz.key -out inter.crt -days 30 -extfile ca.ext
+
+# folha para api.interno, assinada pela intermediária: uma válida e uma vencida
+printf 'subjectAltName=DNS:api.interno\n' > api.ext
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout api.key -out api.csr -subj '/CN=api.interno'
+openssl x509 -req -in api.csr -CA inter.crt -CAkey inter.key -out api.crt -days 30 -extfile api.ext
+openssl x509 -req -in api.csr -CA inter.crt -CAkey inter.key -out vencido.crt \
+  -not_before 20250101000000Z -not_after 20250201000000Z -extfile api.ext
+```
+
+Três servidores, cada um com um defeito diferente (ou nenhum):
+
+```bash
+# 8443: folha + intermediária (configuração correta)
+openssl s_server -quiet -www -accept 8443 -cert api.crt -key api.key -cert_chain inter.crt </dev/null &
+# 8444: só a folha (cadeia incompleta)
+openssl s_server -quiet -www -accept 8444 -cert api.crt -key api.key </dev/null &
+# 8445: certificado vencido
+openssl s_server -quiet -www -accept 8445 -cert vencido.crt -key api.key -cert_chain inter.crt </dev/null &
+```
+
+**Raiz desconhecida.** O `curl` usa o repositório de confiança da imagem, que não conhece a nossa raiz:
+
+```bash
+curl -sS -o /dev/null https://api.interno:8443/
+```
+
+```text
+curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)
+```
+
+Informando a raiz com `--cacert`, a mesma URL funciona:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' --cacert raiz.crt https://api.interno:8443/
+```
+
+```text
+200
+```
+
+É assim que se resolve uma CA interna: **adicionando a raiz** ao repositório do cliente (ou à imagem do container), não desligando a verificação.
+
+**Nome errado.** O mesmo servidor, chamado por outro nome que aponta para o mesmo IP:
+
+```bash
+curl -sS -o /dev/null --cacert raiz.crt https://outro.interno:8443/
+```
+
+```text
+curl: (60) SSL: no alternative certificate subject name matches target hostname 'outro.interno'
+```
+
+A cadeia é válida; o nome é que não está no SAN.
+
+**Cadeia incompleta.** Mesmo com a raiz certa, o servidor da porta `8444` não manda a intermediária:
+
+```bash
+curl -sS -o /dev/null --cacert raiz.crt https://api.interno:8444/
+openssl s_client -connect api.interno:8444 -servername api.interno -CAfile raiz.crt </dev/null 2>&1 | grep -E '^ [0-9] s:|Verify return'
+```
+
+```text
+curl: (60) SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)
+ 0 s:CN=api.interno
+Verify return code: 21 (unable to verify the first certificate)
+```
+
+Repare que o `curl` dá **a mesma mensagem** da raiz desconhecida. Quem desempata é o `s_client`: a cadeia enviada tem só o item `0`. Compare com a porta `8443`, que lista `0 s:CN=api.interno` e `1 s:CN=Intermediaria da Aula`. Este é o caso “no navegador funciona”: a correção é no **servidor**, configurando o arquivo da cadeia completa (no Nginx, o `fullchain.pem` em vez do `cert.pem`).
+
+**Certificado vencido.**
+
+```bash
+curl -sS -o /dev/null --cacert raiz.crt https://api.interno:8445/
+```
+
+```text
+curl: (60) SSL certificate OpenSSL verify result: certificate has expired (10)
+```
+
+| Mensagem | Causa | Onde corrigir |
+|---|---|---|
+| `unable to get local issuer certificate` + cadeia com só a folha | Servidor não manda a intermediária | Servidor |
+| `unable to get local issuer certificate` + cadeia completa | Cliente não confia na raiz (CA interna, repositório desatualizado) | Repositório de confiança do cliente |
+| `no alternative certificate subject name matches` | Nome pedido não está no SAN | Certificado (ou o nome usado pelo cliente) |
+| `certificate has expired` | Fora da validade (ou o relógio do cliente está errado) | Renovação do certificado |
+
+<Callout tipo="nunca">
+Não “resolva” erro de certificado com `curl -k`, `verify=False`, `NODE_TLS_REJECT_UNAUTHORIZED=0` ou um `TrustManager` que aceita tudo. Isso desliga a autenticidade do servidor: a conexão continua cifrada, mas com quem quer que esteja no meio. E o atalho “temporário” costuma ir para produção.
+</Callout>
+
+O [laboratório](../../projeto/) tem um chamado de certificado. Antes de qualquer hipótese, rode o `openssl s_client` com o `-servername` certo e leia a cadeia e o `Verify return code`.
+
+Digite `exit` para sair: o `--rm` remove o container com tudo o que foi criado.
+
+## Resumo
+
+- O TLS garante confidencialidade, integridade e a **autenticidade do servidor**; a última depende do certificado.
+- O cliente confere o **nome no SAN**, a **validade** e a **cadeia** até uma raiz do seu repositório de confiança. Curinga cobre um nível só.
+- O servidor deve mandar folha **e** intermediárias. Navegadores toleram cadeia incompleta; `curl`, Java, Python e Node, em geral, não.
+- O **SNI** leva o nome do site em claro no `ClientHello`, para o servidor escolher o certificado. O ECH cifra esse nome, onde é suportado.
+- TLS 1.3 custa **1 RTT** depois do TCP (o 1.2 custava 2); o 0-RTT de reconexão aceita replay e só serve para requisições idempotentes.
+- Na rede ficam visíveis IPs, portas, o SNI e o DNS; caminho, query, headers e corpo vão cifrados.
+- `openssl s_client -connect host:443 -servername host` mostra a cadeia enviada e o veredito da validação.
+
+<NaReuniao
+  frases={[
+    "O curl falha com unable to get local issuer certificate e o s_client mostra só a folha na cadeia: falta a intermediária no servidor deles. O navegador funciona porque completa a cadeia sozinho.",
+    "Não vamos desligar a verificação. O certificado é da nossa CA interna: a correção é colocar a raiz no repositório de confiança da imagem.",
+    "O certificado é *.exemplo.com, que não cobre v2.api.exemplo.com: curinga vale para um nível só.",
+  ]}
+  mitos={[
+    { mito: "O HTTPS esconde a URL.", verdade: "O domínio continua visível no SNI do handshake (a não ser com ECH) e na consulta DNS. O que fica cifrado é o caminho, a query, os headers e o corpo." },
+    { mito: "Se abre no navegador, o certificado está correto.", verdade: "Navegadores completam cadeias incompletas e têm repositórios de confiança próprios. Valide com openssl s_client e com o mesmo runtime que vai consumir a API." },
+  ]}
+/>
+
+<Quiz
+  id="redes/medio/https-tls"
+  perguntas={[
+    {
+      enunciado: "Um usuário acessa https://banco.com/extrato?conta=123 numa rede Wi-Fi pública. O que o dono da rede consegue ver, num caso típico sem ECH nem DNS cifrado?",
+      alternativas: [
+        { texto: "Só o nome banco.com, pelo DNS e pelo SNI; caminho e query, não.", correta: true, explicacao: "Caminho, query, headers e corpo vão dentro do TLS. O nome do site, o IP e a porta ficam visíveis." },
+        { texto: "Nada além do IP de destino: com HTTPS, até o nome do site fica cifrado.", explicacao: "O nome vai em claro no SNI do ClientHello e também aparece na consulta DNS." },
+        { texto: "A URL completa, porque a query string não é cifrada pelo TLS.", explicacao: "A query faz parte da requisição HTTP, que vai inteira cifrada. Ela vaza em logs e no histórico, não na rede." },
+      ],
+    },
+    {
+      enunciado: "O curl falha com unable to get local issuer certificate, mas o site abre normalmente no Chrome. O openssl s_client mostra só um item em Certificate chain. Qual é a causa mais provável?",
+      alternativas: [
+        { texto: "O certificado está vencido, e o Chrome tolera certificados vencidos por alguns dias.", explicacao: "Vencimento gera certificate has expired, e o Chrome também bloqueia." },
+        { texto: "O nome do site não está no certificado.", explicacao: "Nome errado gera uma mensagem de nome (no alternative certificate subject name matches), não de emissor." },
+        { texto: "O servidor não envia a intermediária; o Chrome completa a cadeia sozinho, o curl não.", correta: true, explicacao: "Com um único item na cadeia enviada, falta a intermediária. A correção é configurar a cadeia completa no servidor." },
+        { texto: "O curl do container está desatualizado e não suporta TLS 1.3.", explicacao: "Uma versão incompatível falharia no handshake com erro de protocolo, não na validação da cadeia." },
+      ],
+    },
+    {
+      enunciado: "Por que o SNI existe?",
+      alternativas: [
+        { texto: "Para cifrar o nome do site durante o handshake, escondendo-o de quem observa a rede.", explicacao: "O SNI vai em texto claro. Quem cifra o nome é o ECH, uma extensão mais recente." },
+        { texto: "Para o servidor escolher o certificado certo quando vários sites dividem o mesmo IP.", correta: true, explicacao: "O Host só chega cifrado, depois do handshake. O SNI vai no ClientHello justamente para resolver isso." },
+        { texto: "Para o cliente informar ao servidor quais versões de HTTP ele suporta.", explicacao: "Isso é o ALPN, outra extensão do ClientHello." },
+      ],
+    },
+    {
+      enunciado: "Quantas idas e voltas de rede uma conexão HTTPS nova com TLS 1.3 gasta antes de o cliente poder mandar a requisição HTTP?",
+      alternativas: [
+        { texto: "Uma: o TLS 1.3 combina o handshake TCP com o TLS.", explicacao: "TCP e TLS continuam separados no HTTPS. Quem junta transporte e criptografia é o QUIC, do HTTP/3." },
+        { texto: "Três: uma do TCP e duas do TLS.", explicacao: "Duas idas e voltas de TLS era o custo do TLS 1.2." },
+        { texto: "Duas: uma do handshake TCP e uma do TLS 1.3.", correta: true, explicacao: "O TLS 1.3 precisa de 1 RTT depois do TCP. O 0-RTT só vale em reconexões e aceita replay." },
+      ],
+    },
+  ]}
+/>

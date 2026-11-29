@@ -24,12 +24,13 @@ Tutorial é o que não falta na internet. Difícil é encontrar um caminho compl
 | Curso | Nível | Esforço | Projeto final |
 |---|---|---|---|
 | 🐳 [Docker](https://ricardoalves-dev.github.io/dev-hub/cursos/docker/) | básico → avançado | ≈ 15 h | API REST de tarefas containerizada, na linguagem que você quiser |
+| 🌐 [Redes e protocolos para devs](https://ricardoalves-dev.github.io/dev-hub/cursos/redes/) | básico → avançado | ≈ 12 h | Laboratório de diagnóstico: 8 chamados |
 
 Outros cursos virão aos poucos.
 
 ### Trilhas
 
-- **Backend & DevOps:** do container ao deploy, as ferramentas para empacotar, rodar e entregar serviços de backend com confiança. Hoje ela tem o curso de Docker.
+- **Backend & DevOps:** do container ao deploy, as ferramentas para empacotar, rodar e entregar serviços de backend com confiança. Hoje ela tem os cursos de Docker e de Redes e protocolos para devs.
 
 ## Como é um curso: Docker
 
@@ -57,6 +58,10 @@ Outros cursos virão aos poucos.
    ```
 
 A skill lê os critérios do README, identifica a stack que você escolheu e procura evidências nos arquivos e nos commits. Cada item recebe um de quatro status: atendido, parcial, não atendido ou não validado. Para os itens que faltam, ela aponta os próximos passos. Ela nunca implementa nada no seu lugar.
+
+### Projeto em formato de laboratório
+
+O curso de Redes tem um projeto diferente: em vez de construir algo, você **diagnostica**. O `.zip` traz oito chamados, cada um com um cenário pronto em Docker Compose (`cenarios/etapa-N/`) que reproduz o sintoma na sua máquina, com as imagens baixadas do GHCR. Você investiga com ferramentas reais, escreve o relatório em `diagnosticos/etapa-N.md` e aplica a correção num `correcao.yaml`, que o Compose coloca por cima do `compose.yaml`. O script `verificar` do chamado diz se o problema sumiu. A causa não está escrita em nenhum arquivo do zip. A skill `/avaliar-projeto` sobe o cenário, descobre a causa por conta própria e confere se o seu relatório, os comandos citados e a correção a sustentam, sem nunca revelar a causa nem sugerir a correção.
 
 ## Seu progresso
 

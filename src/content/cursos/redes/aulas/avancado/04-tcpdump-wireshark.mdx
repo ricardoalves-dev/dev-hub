@@ -1,0 +1,393 @@
+---
+titulo: "Olhando os pacotes: tcpdump e Wireshark"
+resumo: "Quando os comandos não explicam, os pacotes explicam: capturar com tcpdump dentro da pilha de rede de um container, filtros de captura (BPF) × filtros de exibição do Wireshark, ler um handshake, uma requisição e um encerramento, e o que o HTTPS esconde até de você, a menos que você tenha as chaves da sessão. Fecha o nível avançado e o curso."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “o cliente diz que mandou, o servidor diz que não chegou”
+
+O parceiro jura que envia o header `Authorization` em toda chamada. A sua API registra `401` porque o header não chega. Os dois lados mostram logs, e os dois logs são de **aplicação**: cada um diz o que o próprio código acha que fez. Uma hora depois, alguém propõe “abrir o Wireshark para ver o conteúdo”, e outra pessoa responde que “com HTTPS o Wireshark mostra tudo do mesmo jeito”.
+
+Quando os logs discordam, a única testemunha imparcial é o que passou pelo fio. Uma captura de pacotes mostra se o SYN saiu e se voltou alguma coisa, qual header foi de fato enviado e quem fechou a conexão. Mas ela tem limites, e o principal deles é o TLS: sem as chaves da sessão, o que você vê de uma conexão HTTPS é o envelope, não a carta.
+
+## O conceito: capturar, filtrar, ler
+
+### O que o `tcpdump` faz
+
+O `tcpdump` pede ao kernel uma cópia de cada pacote que passa por uma interface de rede e a imprime ou grava num arquivo `.pcap`. Ele captura **na interface**, antes do firewall de entrada decidir o que fazer com o pacote: por isso, na [aula de TCP e UDP](../../basico/tcp-udp/), você viu os SYNs chegando mesmo com a regra de `DROP`. As opções que você vai usar quase sempre:
+
+| Opção | Para quê |
+|---|---|
+| `-i eth0` / `-i any` | A interface. `any` captura em todas e mostra em qual (`In`/`Out`), como no roteador da [aula de NAT](../firewall-nat-redes-privadas/) |
+| `-nn` | Não traduz IPs em nomes nem portas em serviços (mais rápido, e sem gerar consultas DNS no meio da captura) |
+| `-A` | Mostra o conteúdo de cada pacote como texto: bom para HTTP puro |
+| `-c 20` | Para depois de 20 pacotes |
+| `-w arquivo.pcap` | Grava em vez de imprimir, para abrir depois no Wireshark |
+| `-r arquivo.pcap` | Lê um arquivo gravado |
+| `-l` | Imprime cada linha na hora (útil com `grep` ou com `docker logs`) |
+
+### Onde capturar
+
+Cada container tem a própria pilha de rede. Para capturar o que um container vê, rode o `tcpdump` **dentro da pilha de rede dele**, com outro container: `docker run --network container:<nome> nicolaka/netshoot:v0.16 tcpdump ...`. O kit não precisa de nada instalado no container alvo, que pode ser uma imagem mínima sem shell. Num pod do Kubernetes, o equivalente é um container de depuração no pod (`kubectl debug`).
+
+No Docker Desktop (Windows e macOS), os containers rodam numa máquina virtual: um Wireshark instalado na sua máquina **não enxerga** o tráfego entre containers. Capture dentro do container, grave o `.pcap` numa pasta montada e abra o arquivo no Wireshark da sua máquina.
+
+E escolha o **ponto**: capturar nos dois lados de uma conexão é o teste mais forte que existe. Se o SYN aparece saindo do cliente e não aparece chegando no servidor, ele se perdeu entre os dois. Se chega no servidor e a resposta sai dele, mas não aparece no cliente, é a volta que se perde.
+
+### Dois tipos de filtro, duas linguagens
+
+O que mais confunde quem começa: existem dois filtros, com sintaxes diferentes.
+
+| | Filtro de **captura** | Filtro de **exibição** |
+|---|---|---|
+| Onde | `tcpdump`, campo “capture filter” do Wireshark | Barra de filtro do Wireshark, `tshark -Y` |
+| Linguagem | BPF (*Berkeley Packet Filter*) | A do Wireshark, campo por campo |
+| Quando age | Antes de gravar: o que não casa **nunca é capturado** | Depois: esconde da tela, o arquivo continua inteiro |
+| Exemplos | `host 10.0.3.12`, `tcp port 443`, `port 53 or port 443`, `tcp[tcpflags] & (tcp-syn\|tcp-rst) != 0` | `ip.addr == 10.0.3.12`, `tcp.port == 443`, `http.request.method == "POST"`, `tcp.flags.reset == 1` |
+
+Use o filtro de captura para não encher o disco num servidor movimentado; use o de exibição para investigar. E um filtro de captura apertado demais é perigoso: se você filtrar só a porta da aplicação, não vai ver a consulta DNS nem o ICMP que explicariam o problema.
+
+Filtros de exibição que valem a pena decorar:
+
+| Filtro | Mostra |
+|---|---|
+| `tcp.flags.syn == 1 && tcp.flags.ack == 0` | Só as tentativas de conexão (o primeiro SYN) |
+| `tcp.flags.reset == 1` | Conexões recusadas ou derrubadas com RST |
+| `tcp.analysis.retransmission` | Retransmissões: perda de pacote, ou ninguém respondendo |
+| `dns.flags.rcode != 0` | Respostas DNS com erro (`NXDOMAIN`, `SERVFAIL`) |
+| `http.response.code >= 500` | Respostas HTTP de erro de servidor |
+| `tls.handshake.type == 1` | O `ClientHello`, com o nome pedido no SNI |
+| `tls.alert_message` | Alertas TLS: o handshake ou a sessão foi encerrada com erro |
+
+### O que o HTTPS esconde, inclusive de você
+
+Na [aula de HTTPS e TLS](../../medio/https-tls/) você viu que, numa captura de HTTPS, ficam visíveis os IPs, as portas, o SNI e o tamanho dos pacotes, e todo o resto vira `Application Data`. Isso vale também para você, que está capturando na própria máquina: **o Wireshark não mostra o conteúdo do HTTPS**. Ele não tem as chaves.
+
+E não adianta ter a chave privada do certificado do servidor. No TLS 1.3 (e no 1.2 com ECDHE, que é o que se usa hoje), as chaves de cada sessão são combinadas na hora, por troca Diffie-Hellman, e jogadas fora depois: é o **sigilo futuro** (*forward secrecy*). Quem grava o tráfego hoje e rouba a chave privada amanhã continua sem conseguir ler.
+
+Para decifrar uma captura, você precisa das **chaves da sessão**, e só as duas pontas as têm. O jeito padrão de exportá-las é a variável de ambiente **`SSLKEYLOGFILE`**: os programas que a suportam gravam nesse arquivo as chaves de cada conexão, e o Wireshark usa o arquivo para decifrar. O Chrome e o Firefox a respeitam (as bibliotecas TLS deles, BoringSSL e NSS, já leem a variável). Com OpenSSL, em geral é a **aplicação** que implementa o suporte, e é o que o `curl` faz; um programa qualquer feito com OpenSSL não necessariamente a respeita. Fora isso, o conteúdo só aparece em texto onde o TLS **termina**: no proxy reverso, no balanceador, ou num proxy corporativo de inspeção, que só consegue fazer isso porque a empresa instalou a raiz dele nas máquinas.
+
+<Callout tipo="nunca">
+O arquivo do `SSLKEYLOGFILE` dá acesso a tudo o que passou nas conexões registradas nele: tokens, cookies, senhas. Use-o só em ambiente de teste, nunca deixe a variável ligada no dia a dia, nunca o anexe a um chamado junto com a captura e apague-o quando terminar.
+</Callout>
+
+## A analogia: o carteiro e os envelopes lacrados
+
+Capturar pacotes é ficar na agência do correio anotando cada envelope que passa: remetente, destinatário, tamanho, hora, se voltou um aviso de recebimento. Com HTTP puro, os envelopes são transparentes e você lê a carta. Com HTTPS, o envelope é lacrado com um cadeado que remetente e destinatário combinaram na hora e que se destrói depois: você vê para onde a carta vai (o SNI é o endereço escrito do lado de fora) e quanto ela pesa, mas não o que diz. Nem roubar a chave da casa do destinatário ajuda, porque o cadeado era daquela carta só. A única saída é um dos dois anotar a combinação do cadeado e te entregar: o `SSLKEYLOGFILE`.
+
+## O diagrama: uma conexão HTTP inteira nos pacotes
+
+```text
+ cliente 172.19.0.3:44608                            servidor 172.19.0.2:8000
+
+  [S]   SYN ───────────────────────────────────────▶            handshake TCP
+        ◀─────────────────────────────────── [S.]  SYN-ACK
+  [.]   ACK ───────────────────────────────────────▶
+  [P.]  GET /?cpf=12345678900 HTTP/1.1 ────────────▶            a requisição (dados)
+        ◀─────────────────────────────────── [.]   ACK          "recebi"
+        ◀─────────────────────────────────── [P.]  HTTP/1.0 200 OK + headers
+  [.]   ACK ───────────────────────────────────────▶
+        ◀─────────────────────────────────── [P.]  corpo (HTML)
+  [.]   ACK ───────────────────────────────────────▶
+        ◀─────────────────────────────────── [F.]  FIN          o servidor fecha
+  [F.]  FIN ───────────────────────────────────────▶            o cliente fecha
+        ◀─────────────────────────────────── [.]   ACK
+
+ flags: S = SYN   . = ACK   P = PUSH (há dados)   F = FIN (fim)   R = RST (recusa/aborto)
+```
+
+## Na prática: capturando de dentro do container
+
+<Callout tipo="atencao">
+Rode os comandos desta seção num terminal bash: Linux, macOS, WSL ou Git Bash no Windows. No **Git Bash**, prefixe os comandos que montam uma pasta com `-v "$PWD":/captura` com `MSYS_NO_PATHCONV=1`, senão ele reescreve o caminho `/captura` antes de entregá-lo ao Docker.
+</Callout>
+
+### 1. Um servidor e uma captura ao vivo
+
+```bash
+docker network create aula-pacotes
+docker run -d --name web --network aula-pacotes nicolaka/netshoot:v0.16 python3 -m http.server 8000
+```
+
+Num **segundo terminal**, capture o que o `web` vê, de dentro da pilha de rede dele:
+
+```bash
+docker run --rm -it --network container:web nicolaka/netshoot:v0.16 tcpdump -l -nn -i eth0 -A tcp port 8000
+```
+
+No primeiro terminal, faça uma requisição com um dado sensível na query:
+
+```bash
+docker run --rm --network aula-pacotes nicolaka/netshoot:v0.16 curl -s -o /dev/null 'http://web:8000/?cpf=12345678900'
+```
+
+Saída resumida (o `-A` também imprime os cabeçalhos IP e TCP como caracteres soltos, cortados aqui; IPs, portas e horários variam):
+
+```text
+04:36:14.540783 IP 172.19.0.3.41282 > 172.19.0.2.8000: Flags [S], seq 496386721, win 64240, ...
+04:36:14.540792 IP 172.19.0.2.8000 > 172.19.0.3.41282: Flags [S.], seq 4185698501, ack 496386722, ...
+04:36:14.540802 IP 172.19.0.3.41282 > 172.19.0.2.8000: Flags [.], ack 1, win 502, ...
+04:36:14.540877 IP 172.19.0.3.41282 > 172.19.0.2.8000: Flags [P.], seq 1:89, ack 1, ..., length 88
+GET /?cpf=12345678900 HTTP/1.1
+Host: web:8000
+User-Agent: curl/8.21.0
+Accept: */*
+
+04:36:14.541830 IP 172.19.0.2.8000 > 172.19.0.3.41282: Flags [P.], seq 1:156, ack 89, ..., length 155
+HTTP/1.0 200 OK
+Server: SimpleHTTP/0.6 Python/3.14.5
+...
+04:36:14.541981 IP 172.19.0.2.8000 > 172.19.0.3.41282: Flags [F.], seq 529, ack 89, ...
+04:36:14.542361 IP 172.19.0.3.41282 > 172.19.0.2.8000: Flags [F.], seq 89, ack 530, ...
+```
+
+É o diagrama, pacote a pacote: o handshake (`[S]`, `[S.]`, `[.]`), a requisição num pacote com dados (`[P.]`, 88 bytes), a resposta, e o encerramento com um `FIN` de cada lado. O servidor fechou primeiro porque responde em HTTP/1.0, sem keep-alive. E o CPF está ali, legível, para qualquer um com acesso à rede entre os dois: é o que “HTTP puro” quer dizer.
+
+É assim que se resolve o caso do header que “foi enviado”: capture no lado do servidor e procure o header no pacote da requisição. Se ele não está lá, não chegou, e a discussão passa a ser sobre quem o removeu no caminho.
+
+Feche o `tcpdump` com `Ctrl+C`.
+
+### 2. Filtro de captura: só o começo e o fim das conexões
+
+Às vezes você não quer o conteúdo, só saber quem tenta conectar e como termina. O filtro BPF abaixo pega apenas pacotes com SYN, FIN ou RST. No segundo terminal:
+
+```bash
+docker run --rm -it --network container:web nicolaka/netshoot:v0.16 \
+  tcpdump -l -nn -i eth0 'tcp[tcpflags] & (tcp-syn|tcp-rst|tcp-fin) != 0'
+```
+
+No primeiro, uma requisição que funciona e uma tentativa numa porta fechada:
+
+```bash
+docker run --rm --network aula-pacotes nicolaka/netshoot:v0.16 \
+  sh -c 'curl -s -o /dev/null http://web:8000/; nc -z -w 2 web 9000'
+```
+
+```text
+04:36:47.824584 IP 172.19.0.3.46156 > 172.19.0.2.8000: Flags [S], seq 1669749581, ...
+04:36:47.824596 IP 172.19.0.2.8000 > 172.19.0.3.46156: Flags [S.], seq 2383586683, ack 1669749582, ...
+04:36:47.826213 IP 172.19.0.2.8000 > 172.19.0.3.46156: Flags [F.], seq 529, ack 73, ...
+04:36:47.826318 IP 172.19.0.3.46156 > 172.19.0.2.8000: Flags [F.], seq 73, ack 530, ...
+04:36:47.828267 IP 172.19.0.3.60880 > 172.19.0.2.9000: Flags [S], seq 3075683636, ...
+04:36:47.828277 IP 172.19.0.2.9000 > 172.19.0.3.60880: Flags [R.], seq 0, ack 3075683637, win 0, length 0
+```
+
+Seis linhas contam a história das duas conexões: a primeira abriu (`S`, `S.`) e fechou normalmente (`F.`, `F.`); a segunda foi recusada (`S`, `R.`). Os pacotes de dados nem foram capturados. Feche com `Ctrl+C`.
+
+E repare que as linguagens não se misturam. Se você usar a sintaxe do Wireshark no `tcpdump`, ou a do BPF no filtro de exibição, os dois reclamam:
+
+```bash
+docker run --rm nicolaka/netshoot:v0.16 sh -c \
+  'tcpdump -i eth0 -c 1 "tcp.port == 443"; tshark -r /dev/null -Y "port 443"'
+```
+
+```text
+tcpdump: can't parse filter expression: syntax error
+tshark: "443" was unexpected in this context.
+```
+
+### 3. Gravando para abrir no Wireshark
+
+Crie uma pasta para as capturas e grave nela, com o `tcpdump` rodando em segundo plano (`-d`) na pilha de rede do `web`:
+
+```bash
+mkdir -p capturas && cd capturas
+
+docker run -d --name captura --network container:web -v "$PWD":/captura \
+  nicolaka/netshoot:v0.16 tcpdump -i eth0 -w /captura/http.pcap 'tcp port 8000 or tcp port 9000'
+
+docker run --rm --network aula-pacotes nicolaka/netshoot:v0.16 sh -c \
+  'curl -s -o /dev/null "http://web:8000/?cpf=12345678900"; curl -s -o /dev/null http://web:8000/nao-existe; nc -z -w 2 web 9000'
+
+docker stop captura && docker rm captura
+```
+
+O `docker stop` encerra o `tcpdump` com calma, e ele fecha o arquivo. Agora há um `http.pcap` na pasta `capturas`. Abra-o no Wireshark da sua máquina (se não tiver, instale pelo site oficial; o kit tem o `tshark`, a versão de terminal, e é com ele que seguimos aqui):
+
+```bash
+docker run --rm -v "$PWD":/captura nicolaka/netshoot:v0.16 tshark -r /captura/http.pcap
+```
+
+```text
+    1   0.000000   172.19.0.3 → 172.19.0.2   TCP 74 33466 → 8000 [SYN] Seq=0 Win=64240 Len=0 ...
+    2   0.000016   172.19.0.2 → 172.19.0.3   TCP 74 8000 → 33466 [SYN, ACK] Seq=0 Ack=1 ...
+    3   0.000062   172.19.0.3 → 172.19.0.2   TCP 66 33466 → 8000 [ACK] Seq=1 Ack=1 ...
+    4   0.000162   172.19.0.3 → 172.19.0.2   HTTP 154 GET /?cpf=12345678900 HTTP/1.1
+...
+    8   0.001967   172.19.0.2 → 172.19.0.3   HTTP 439 HTTP/1.0 200 OK  (text/html)
+...
+   16   0.008115   172.19.0.3 → 172.19.0.2   HTTP 148 GET /nao-existe HTTP/1.1
+...
+   20   0.009454   172.19.0.2 → 172.19.0.3   HTTP 526 HTTP/1.0 404 File not found  (text/html)
+...
+   27   0.011201   172.19.0.2 → 172.19.0.3   TCP 54 9000 → 32990 [RST, ACK] Seq=1 Ack=1 Win=0 Len=0
+```
+
+O Wireshark já reconhece o HTTP e mostra cada requisição e resposta numa linha. Com filtros de exibição, você faz perguntas ao arquivo sem capturar de novo:
+
+```bash
+docker run --rm -v "$PWD":/captura nicolaka/netshoot:v0.16 sh -c '
+tshark -r /captura/http.pcap -Y http.request -T fields -e ip.src -e http.request.method -e http.request.uri
+tshark -r /captura/http.pcap -Y "http.response.code >= 400" -T fields -e frame.number -e http.response.code -e http.response.phrase
+tshark -r /captura/http.pcap -Y "tcp.flags.reset == 1"
+'
+```
+
+```text
+172.19.0.3	GET	/?cpf=12345678900
+172.19.0.3	GET	/nao-existe
+20	404	File not found
+   27   0.011201   172.19.0.2 → 172.19.0.3   TCP 54 9000 → 32990 [RST, ACK] Seq=1 Ack=1 Win=0 Len=0
+```
+
+Quem pediu o quê, que respostas foram erro, que conexões foram recusadas. No Wireshark, as mesmas expressões vão na barra de filtro, e o menu **Analyze → Follow → TCP Stream** mostra a conversa inteira de uma conexão como texto.
+
+### 4. HTTPS: o envelope, e depois a carta
+
+Agora o mesmo exercício num site real em HTTPS, com o kit montando a mesma pasta. Desta vez, o `curl` grava as chaves da sessão no arquivo indicado pelo `SSLKEYLOGFILE`:
+
+```bash
+docker run --rm -it -v "$PWD":/captura nicolaka/netshoot:v0.16
+```
+
+Dentro do kit:
+
+```bash
+tcpdump --immediate-mode -i eth0 -w /captura/https.pcap 'tcp port 443' 2>/dev/null &
+sleep 1
+SSLKEYLOGFILE=/captura/chaves.log curl -s --http2 -o /dev/null 'https://example.com/pedidos?token=segredo'
+sleep 1; kill %1; wait
+```
+
+Primeiro, sem as chaves, como qualquer um no caminho veria:
+
+```bash
+tshark -r /captura/https.pcap -Y tls
+tshark -r /captura/https.pcap -Y 'frame contains "segredo"' | wc -l
+```
+
+```text
+    4   0.023725   172.17.0.2 → 172.66.147.243 TLSv1.2 1628 Client Hello (SNI=example.com)
+    7   0.035006 172.66.147.243 → 172.17.0.2   TLSv1.3 1486 Server Hello, Change Cipher Spec
+   13   0.035147 172.66.147.243 → 172.17.0.2   TLSv1.3 887 Application Data
+   15   0.045692   172.17.0.2 → 172.66.147.243 TLSv1.3 146 Change Cipher Spec, Application Data
+   17   0.046852   172.17.0.2 → 172.66.147.243 TLSv1.3 206 Application Data
+...
+0
+```
+
+O nome do site no `Client Hello` e, depois do `Server Hello`, só `Application Data`. (O `ClientHello` aparece como `TLSv1.2` porque, por compatibilidade, o TLS 1.3 manda nele o número de versão antigo e anuncia a versão 1.3 numa extensão; a versão negociada aparece na resposta do servidor.) A palavra `segredo` não aparece em nenhum pacote. Agora, com as chaves:
+
+```bash
+tshark -r /captura/https.pcap -o tls.keylog_file:/captura/chaves.log \
+  -Y 'http2.headers.path or http2.headers.status' \
+  -T fields -e http2.headers.method -e http2.headers.path -e http2.headers.status
+```
+
+```text
+GET	/pedidos?token=segredo
+		404
+```
+
+A mesma captura, decifrada: o método, o caminho com o token e o status `404` da resposta, nos quadros HTTP/2 da [aula de HTTP/2 e HTTP/3](../../medio/http2-http3/). Nada mudou nos pacotes: o que mudou é que você tinha as chaves, que só o `curl` (uma das pontas) conhecia. No Wireshark, o arquivo de chaves vai em **Preferências → Protocols → TLS → (Pre)-Master-Secret log filename**.
+
+```bash
+head -c 60 /captura/chaves.log; echo
+```
+
+```text
+SERVER_HANDSHAKE_TRAFFIC_SECRET ea8ac2b98a379798cb16a64340d6
+```
+
+Cada linha é um segredo de uma conexão. Para fazer o mesmo com o navegador, inicie o Chrome ou o Firefox com a variável `SSLKEYLOGFILE` definida. Apague o arquivo agora: `rm /captura/chaves.log`. Digite `exit` para sair do kit.
+
+### 5. Limpe
+
+```bash
+cd ..
+docker rm -f web
+docker network rm aula-pacotes
+```
+
+E apague a pasta `capturas` quando não precisar mais dela: arquivos `.pcap` guardam tudo o que passou em texto, como o CPF do passo 1.
+
+## Resumo
+
+- O `tcpdump` copia os pacotes de uma interface; o Wireshark (e o `tshark`) os decodifica e filtra. Uma captura é a testemunha imparcial quando os logs das duas pontas discordam.
+- Num container, capture **na pilha de rede dele**: `docker run --network container:<nome> nicolaka/netshoot:v0.16 tcpdump ...`. No Docker Desktop, grave o `.pcap` numa pasta montada e abra no Wireshark da sua máquina.
+- **Filtro de captura (BPF)** decide o que é gravado; **filtro de exibição** (Wireshark) esconde da tela. As sintaxes são diferentes: `tcp port 443` × `tcp.port == 443`.
+- Leia as flags: `S` abre, `S.` aceita, `P.` leva dados, `F` encerra, `R` recusa ou aborta.
+- Com HTTPS, a captura mostra IPs, portas, SNI e tamanhos; o resto é `Application Data`. Nem a chave privada do servidor decifra (sigilo futuro): só as **chaves da sessão**, exportadas por uma das pontas com `SSLKEYLOGFILE`, ou o ponto onde o TLS termina.
+
+## Retrospectiva do nível avançado
+
+**O que você domina agora:**
+
+- Dizer quem gerou um `502`, um `503` ou um `504`, o que cada um diz sobre o upstream e onde está o log que explica; saber de onde vêm os headers `X-Forwarded-*` e em qual parte deles confiar.
+- Explicar IP privado e público, o que o NAT faz com uma conexão e por que de fora não se alcança a máquina de dentro; separar firewall com e sem estado, e não concluir nada a partir de um ping.
+- Investigar um problema de conectividade com um método: a mensagem exata, o ponto de vista certo e a escada DNS → TCP → TLS → HTTP → aplicação, com um comando e uma saída por degrau.
+- Capturar pacotes dentro de um container, filtrar na captura e na exibição, ler um handshake e um encerramento, e saber o que dá e o que não dá para ver numa conexão HTTPS.
+
+**O que vem depois:** o curso termina aqui, e o próximo passo é praticar. O que este nível deixa de fora, e vale estudar quando o seu trabalho pedir: IPv6 (endereçamento, e por que ali o NAT quase some, mas o firewall não), DNS cifrado (DoH, DoT) e o ECH, que esconde o SNI; *service mesh* e mTLS entre serviços; e as ferramentas de observabilidade que mostram tudo isto em produção sem precisar capturar pacotes na mão.
+
+## Fechando o curso
+
+Você começou com quatro siglas na mesma frase e termina sabendo em que camada cada uma vive, como cada uma falha e que comando prova cada falha. O que muda numa reunião não é saber mais termos: é poder dizer “o nome resolve, a porta abre de dentro do container, o handshake falha por certificado expirado” em vez de “parece problema de rede”, e mostrar a saída.
+
+Isso só fixa com prática. O [laboratório de diagnóstico](../../projeto/) tem oito chamados, cada um com um sintoma real num cenário em Docker Compose. Use o roteiro da [aula de diagnóstico por camadas](../diagnostico-por-camadas/) em todos, registre o que confirmou e o que descartou, e, quando os comandos não bastarem, olhe os pacotes. Ao final de cada chamado, explique a causa em poucas frases, como explicaria numa reunião.
+
+<NaReuniao
+  frases={[
+    "Capturei no lado do servidor: o pacote da requisição chega sem o header Authorization. O problema está antes da nossa API; vamos capturar na saída do cliente para ver se ele sai de lá.",
+    "Os SYNs saem do cliente e não aparecem na interface do servidor. Não é a aplicação: o pacote se perde no caminho, e o próximo passo é o security group entre os dois.",
+    "Para ler esse tráfego HTTPS na captura, precisamos das chaves da sessão; vou reproduzir em teste com SSLKEYLOGFILE no cliente. A chave privada do certificado não serve para isso.",
+  ]}
+  mitos={[
+    { mito: "O Wireshark mostra o conteúdo do HTTPS.", verdade: "Sem as chaves da sessão, ele mostra IPs, portas, o SNI, tamanhos e Application Data. O conteúdo só aparece com as chaves exportadas por uma das pontas (SSLKEYLOGFILE) ou onde o TLS termina." },
+    { mito: "Com a chave privada do servidor dá para decifrar qualquer captura dele.", verdade: "No TLS 1.3, e no 1.2 com ECDHE, as chaves de cada sessão são combinadas na hora e descartadas (sigilo futuro). A chave privada só prova a identidade do servidor; não decifra o tráfego gravado." },
+    { mito: "Se o tcpdump mostra o pacote chegando, o firewall deixou passar.", verdade: "O tcpdump captura na interface, antes do firewall de entrada. Um pacote descartado por DROP aparece na captura e nunca chega à aplicação." },
+  ]}
+/>
+
+<Quiz
+  id="redes/avancado/tcpdump-wireshark"
+  perguntas={[
+    {
+      enunciado: "Você quer capturar o tráfego que chega a um container chamado api, cuja imagem não tem tcpdump nem shell. Como fazer?",
+      alternativas: [
+        { texto: "Instalar o Wireshark na sua máquina com Docker Desktop e capturar na placa de rede.", explicacao: "No Docker Desktop, os containers rodam numa VM. A placa de rede da sua máquina não vê o tráfego entre containers." },
+        { texto: "Rodar o tcpdump do kit na pilha de rede dele, com --network container:api.", correta: true, explicacao: "O kit compartilha a interface do api e vê exatamente o que ele vê, sem instalar nada na imagem." },
+        { texto: "Rodar docker exec api tcpdump, que usa o tcpdump do host.", explicacao: "O docker exec roda um programa que existe dentro da imagem do container. Se ela não tem tcpdump, o comando falha." },
+      ],
+    },
+    {
+      enunciado: "Qual destas expressões é um filtro de exibição do Wireshark, e não um filtro de captura do tcpdump?",
+      alternativas: [
+        { texto: "tcp.flags.reset == 1 && ip.addr == 10.0.3.12", correta: true, explicacao: "Campos com nome (tcp.flags.reset, ip.addr) e operadores como == e && são da linguagem de exibição do Wireshark." },
+        { texto: "host 10.0.3.12 and (tcp port 443 or tcp port 8443)", explicacao: "É a sintaxe BPF, a do tcpdump e do filtro de captura." },
+        { texto: "tcp[tcpflags] & tcp-rst != 0", explicacao: "Também é BPF, lendo o byte de flags do cabeçalho TCP." },
+        { texto: "port 53 or port 443", explicacao: "BPF de novo, e o port do BPF casa TCP e UDP. No Wireshark, o equivalente seria tcp.port == 53 || udp.port == 53 || tcp.port == 443 || udp.port == 443." },
+      ],
+    },
+    {
+      enunciado: "O time de segurança tem a chave privada do certificado do servidor e uma captura de ontem, em TLS 1.3. Eles conseguem ler as requisições?",
+      alternativas: [
+        { texto: "Sim, carregando a chave privada no Wireshark.", explicacao: "Isso funcionava com a troca de chaves RSA do TLS antigo. No TLS 1.3, a chave privada não participa da cifragem da sessão." },
+        { texto: "Sim, desde que a captura tenha o handshake completo, de onde o Wireshark deriva a chave da sessão.", explicacao: "Ter o handshake não basta: a troca Diffie-Hellman não revela a chave da sessão para quem só observa." },
+        { texto: "Não: as chaves da sessão foram combinadas na hora e já descartadas.", correta: true, explicacao: "É o sigilo futuro. Para decifrar, alguém precisaria ter exportado as chaves daquela sessão, por exemplo com SSLKEYLOGFILE." },
+      ],
+    },
+    {
+      enunciado: "Numa captura no lado do servidor, você vê três SYNs iguais do cliente, com 1 s e 2 s de intervalo, e nenhuma resposta. O servidor tem uma regra de DROP na porta. O que a captura prova?",
+      alternativas: [
+        { texto: "Que os SYNs chegam à interface do servidor e são descartados pelo próprio servidor.", correta: true, explicacao: "O tcpdump captura na interface, antes do firewall de entrada. O SYN chegou; quem não deixou passar foi a regra local, antes da aplicação." },
+        { texto: "Que os pacotes se perdem no caminho, em algum roteador ou firewall antes de chegar ao servidor.", explicacao: "Se tivessem se perdido antes, não apareceriam numa captura feita no servidor." },
+        { texto: "Que a aplicação recebeu as conexões e está lenta para responder.", explicacao: "Sem SYN-ACK, a conexão nem abriu. Lentidão da aplicação apareceria depois de um handshake completo." },
+      ],
+    },
+  ]}
+/>

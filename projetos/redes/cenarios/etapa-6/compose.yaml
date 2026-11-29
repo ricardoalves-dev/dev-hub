@@ -1,0 +1,16 @@
+services:
+  api:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-6-api:1.0.0
+    cap_add: [NET_ADMIN]
+    ports:
+      - "8080:8080"
+
+  front:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-6-front:1.0.0
+    ports:
+      - "8081:80"
+
+  ferramentas:
+    image: nicolaka/netshoot:v0.16
+    command: sleep infinity
+    init: true

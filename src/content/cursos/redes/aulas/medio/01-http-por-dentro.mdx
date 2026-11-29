@@ -1,0 +1,405 @@
+---
+titulo: "HTTP por dentro"
+resumo: "O que viaja numa requisição e numa resposta HTTP: métodos e idempotência, status que importam (401 × 403, 301 × 308), headers, keep-alive e como ler tudo isso com curl -v numa API local."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “a API devolveu erro”
+
+O front reclama que “a API está dando erro”. O backend jura que está tudo certo. Meia hora depois, alguém descobre que o erro era um `401` porque o token não estava sendo enviado, ou um `301` que o cliente seguiu trocando o `POST` por `GET`, ou um `405` porque a rota existe, mas não para aquele método.
+
+Cada um desses casos fica óbvio em dez segundos olhando a requisição e a resposta como elas são de fato: método, caminho, headers e status. O problema é que a maioria de nós só vê o HTTP através de uma biblioteca (`fetch`, `axios`, `requests`) que esconde metade dessas informações. Esta aula abre a caixa.
+
+## O conceito: uma conversa de texto com regras
+
+Na [aula de camadas](../../basico/camadas/) você viu que o HTTP é a camada de cima: a que diz o que a mensagem significa. No HTTP/1.1, essa mensagem é **texto**, e cada requisição tem sempre o mesmo formato:
+
+```text
+POST /pedidos HTTP/1.1              ← linha de requisição: método, caminho, versão
+Host: api.exemplo.com               ← headers: um por linha, "Nome: valor"
+Content-Type: application/json
+Content-Length: 18
+                                    ← linha em branco: fim dos headers
+{"item":"teclado"}                  ← corpo (opcional)
+```
+
+E cada resposta também:
+
+```text
+HTTP/1.1 201 Created                ← linha de status: versão, código, frase
+Location: /pedidos/2
+Content-Length: 0
+
+```
+
+Todo o resto (frameworks, rotas, middlewares) é construído em cima dessas linhas.
+
+### Métodos: o que o cliente quer fazer
+
+O método diz a **intenção**. Duas propriedades importam mais do que a lista decorada:
+
+- **Seguro**: o método não deveria mudar nada no servidor (só leitura).
+- **Idempotente**: repetir a mesma requisição uma ou dez vezes deixa o servidor no mesmo estado.
+
+| Método | Uso típico | Seguro | Idempotente |
+|---|---|---|---|
+| `GET` | Ler um recurso | sim | sim |
+| `HEAD` | Igual ao `GET`, mas só os headers | sim | sim |
+| `OPTIONS` | Perguntar o que é permitido (usado no CORS) | sim | sim |
+| `PUT` | Substituir o recurso inteiro | não | sim |
+| `DELETE` | Remover | não | sim |
+| `POST` | Criar, ou qualquer ação que não se encaixe nos outros | não | não |
+| `PATCH` | Alterar parte do recurso | não | não (em geral) |
+
+A idempotência não é teoria: é ela que decide **o que pode ser repetido automaticamente**. Quando uma conexão cai no meio da resposta, clientes HTTP, proxies e balanceadores repetem com tranquilidade um `GET` ou um `PUT`, mas não deveriam repetir um `POST` sozinhos, porque ele pode ter sido processado (e o pedido seria criado duas vezes). APIs de pagamento resolvem isso com um header `Idempotency-Key`: o cliente manda o mesmo identificador nas tentativas e o servidor reconhece a repetição.
+
+Essas propriedades são um **contrato**, não algo que o protocolo garante: nada impede você de escrever um `GET /pedidos/apagar-tudo`. Mas tudo no caminho (caches, proxies, o navegador, que pode pré-carregar links) vai tratá-lo como leitura inofensiva.
+
+### Status: o que aconteceu
+
+O primeiro dígito diz a categoria: `2xx` deu certo, `3xx` vá para outro lugar, `4xx` o **cliente** errou, `5xx` o **servidor** falhou. Os que mais geram confusão:
+
+| Status | Significa | Confusão comum |
+|---|---|---|
+| `200 OK` / `201 Created` / `204 No Content` | Sucesso; o `201` costuma trazer `Location` com o recurso criado | — |
+| `304 Not Modified` | O cache do cliente ainda vale; não há corpo | Não é erro nem redirecionamento de verdade |
+| `400 Bad Request` | A requisição está malformada | — |
+| `401 Unauthorized` | **Não autenticado**: faltou credencial ou ela é inválida. Vem com `WWW-Authenticate` | O nome engana: é “não sei quem você é” |
+| `403 Forbidden` | **Sem permissão**: o servidor sabe quem você é (ou nem precisa saber) e recusa | Trocar o token pelo de outro usuário não resolve um 403 de regra |
+| `404 Not Found` | O recurso não existe (ou o servidor prefere não dizer que existe) | — |
+| `405 Method Not Allowed` | O caminho existe, mas não aceita esse método | Parece 404, mas a rota está lá |
+| `429 Too Many Requests` | Limite de taxa; pode vir com `Retry-After` | — |
+| `500` / `502` / `503` / `504` | Falha no servidor ou no caminho até ele | O `502` e o `504` vêm de um proxy; são assunto do nível avançado |
+
+### Redirecionamentos: 301, 302, 307, 308
+
+Um `3xx` com o header `Location` manda o cliente tentar outro endereço. Os quatro principais diferem em duas coisas: se a mudança é permanente e se o cliente pode **trocar o método**.
+
+| Status | Permanente | Pode virar `GET`? |
+|---|---|---|
+| `301 Moved Permanently` | sim | sim, na prática (navegadores e o curl trocam `POST` por `GET`) |
+| `302 Found` | não | sim, na prática |
+| `303 See Other` | não | **sim, de propósito**: pede explicitamente um `GET` no `Location` |
+| `307 Temporary Redirect` | não | **não**: repete o mesmo método e corpo |
+| `308 Permanent Redirect` | sim | **não**: repete o mesmo método e corpo |
+
+O `301` e o `302` são antigos, e os clientes se acostumaram a refazer um `POST` redirecionado como `GET`, sem o corpo. O `303` torna a troca explícita: é o “Post/Redirect/Get”, em que o servidor processa o `POST` de um formulário e manda o navegador buscar a página de resultado com `GET` (assim o F5 não reenvia o formulário). O `307` e o `308` foram criados para o caso oposto: proibir a troca. “Permanente” também tem consequência: navegadores **guardam em cache** um `301` ou `308`, e um redirecionamento errado continua valendo para quem já o recebeu, mesmo depois de corrigido no servidor.
+
+### Headers: os metadados
+
+Os headers carregam tudo o que não é o corpo. Alguns que você vai ler em todo diagnóstico:
+
+| Header | Para quê |
+|---|---|
+| `Host` | Qual site o cliente quer. Obrigatório no HTTP/1.1; é o que permite vários sites no mesmo IP e porta |
+| `Content-Type` / `Content-Length` | Formato e tamanho do corpo |
+| `Authorization` | A credencial (`Bearer <token>`, `Basic ...`) |
+| `Location` | Para onde ir (num `3xx`) ou onde está o recurso criado (num `201`) |
+| `Cache-Control` | Quem pode guardar a resposta e por quanto tempo |
+| `Set-Cookie` / `Cookie` | O servidor grava um cookie; o navegador o devolve nas próximas requisições |
+| `Connection` | Se a conexão TCP continua aberta depois da resposta |
+
+### Keep-alive: reaproveitando a conexão
+
+Abrir uma conexão custa caro: o handshake TCP e, no HTTPS, o TLS (você mediu isso com `curl -w` na [aula de camadas](../../basico/camadas/)). Por isso, no HTTP/1.1 a conexão é **persistente por padrão**: depois da resposta, ela continua aberta e a próxima requisição para o mesmo servidor a reaproveita. Quem quer fechar manda `Connection: close`. (No HTTP/1.0, era o contrário: fechava sempre, a não ser que os dois lados combinassem `Connection: keep-alive`.)
+
+O limite do HTTP/1.1 é que uma conexão carrega **uma requisição de cada vez**: a segunda só sai depois que a primeira foi respondida. Para carregar dezenas de arquivos em paralelo, os navegadores abrem várias conexões por servidor (em geral, até seis). A [aula de HTTP/2 e HTTP/3](../http2-http3/) mostra como as versões novas atacam esse limite.
+
+## A analogia: o balcão de atendimento
+
+Uma requisição HTTP é um formulário entregue no balcão. O **método** é o tipo de pedido (“consulta”, “cadastro”, “cancelamento”); o **caminho** é o setor; os **headers** são os campos do cabeçalho do formulário (quem é você, em que formato está o anexo); o **corpo** é o anexo. A resposta vem carimbada com um **código**: “atendido”, “procure o guichê 3” (redirecionamento), “falta documento de identidade” (401), “você não tem direito a esse serviço” (403).
+
+Consultar o saldo dez vezes não muda nada (seguro). Pedir o cancelamento de um contrato dez vezes dá no mesmo que pedir uma (idempotente). Fazer dez vezes um depósito de cem reais não dá no mesmo (nem seguro, nem idempotente). E o **keep-alive** é continuar no balcão para o próximo pedido, em vez de voltar ao fim da fila a cada formulário.
+
+## O diagrama: duas requisições, uma conexão
+
+```text
+ cliente                                          servidor :8000
+
+ SYN / SYN-ACK / ACK  ─────────────────────────▶  conexão TCP aberta (uma vez)
+
+ GET /pedidos HTTP/1.1        ─────────────────▶
+                              ◀─────────────────  HTTP/1.1 200 OK
+                                                  (a conexão continua aberta)
+ GET /admin HTTP/1.1          ─────────────────▶
+                              ◀─────────────────  HTTP/1.1 401 Unauthorized
+
+ POST /v1/pedidos             ─────────────────▶
+                              ◀─────────────────  301  Location: /pedidos
+ GET /pedidos                 ─────────────────▶     (o POST virou GET!)
+
+ POST /v2/pedidos             ─────────────────▶
+                              ◀─────────────────  308  Location: /pedidos
+ POST /pedidos                ─────────────────▶     (o método foi mantido)
+```
+
+## Na prática: uma API local lida com `curl -v`
+
+Vamos subir uma API mínima em Python, num container do kit, com rotas que respondem cada um dos casos acima. Ela não usa framework nenhum: o que você vê no `curl -v` é exatamente o que o código escreve.
+
+<Callout tipo="atencao">
+Rode os comandos desta seção num terminal bash: Linux, macOS, WSL ou Git Bash no Windows. O script vai entre aspas simples, e o Windows PowerShell 5.1 descarta as aspas duplas de dentro dele ao repassar para o `docker`.
+</Callout>
+
+### 1. A API
+
+```bash
+docker network create aula-http
+
+docker run -d --name api --network aula-http nicolaka/netshoot:v0.16 python3 -u -c '
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Api(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def responder(self, status, corpo=b"", **headers):
+        self.send_response(status)
+        for nome, valor in headers.items():
+            self.send_header(nome.replace("_", "-"), valor)
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def do_GET(self):
+        rota = self.path.split("?")[0]
+        if rota == "/pedidos":
+            self.responder(200, json.dumps([{"id": 1}]).encode(), Content_Type="application/json")
+        elif rota == "/admin":
+            token = self.headers.get("Authorization")
+            if token is None:
+                self.responder(401, WWW_Authenticate="Bearer")
+            elif token != "Bearer token-de-admin":
+                self.responder(403)
+            else:
+                self.responder(200, b"painel")
+        else:
+            self.redirecionar_ou_404()
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/pedidos":
+            self.responder(201, Location="/pedidos/2")
+        else:
+            self.redirecionar_ou_404()
+
+    def redirecionar_ou_404(self):
+        if self.path == "/v1/pedidos":
+            self.responder(301, Location="/pedidos")
+        elif self.path == "/v2/pedidos":
+            self.responder(308, Location="/pedidos")
+        else:
+            self.responder(404)
+
+HTTPServer(("0.0.0.0", 8000), Api).serve_forever()
+'
+```
+
+O `protocol_version = "HTTP/1.1"` liga o keep-alive (o padrão do `http.server` é HTTP/1.0, que fecha a conexão a cada resposta). Agora abra o kit **na mesma rede**:
+
+```bash
+docker run --rm -it --network aula-http nicolaka/netshoot:v0.16
+```
+
+### 2. Uma requisição completa
+
+```bash
+curl -sv http://api:8000/pedidos
+```
+
+Saída resumida (IPs, portas e datas variam):
+
+```text
+* Established connection to api (172.19.0.2 port 8000) from 172.19.0.3 port 48104
+* using HTTP/1.x
+> GET /pedidos HTTP/1.1
+> Host: api:8000
+> User-Agent: curl/8.21.0
+> Accept: */*
+>
+* Request completely sent off
+< HTTP/1.1 200 OK
+< Server: BaseHTTP/0.6 Python/3.14.5
+< Date: Sun, 29 Nov 2026 01:54:44 GMT
+< Content-Type: application/json
+< Content-Length: 11
+<
+* Connection #0 to host api:8000 left intact
+[{"id": 1}]
+```
+
+As linhas `>` são a requisição, byte a byte: linha de requisição, headers e a linha vazia que encerra os headers. As linhas `<` são a resposta. O `Host: api:8000` foi o curl que pôs, a partir da URL. O `left intact` no fim é o keep-alive: a conexão `#0` ficou aberta, esperando a próxima.
+
+### 3. Keep-alive: duas URLs, uma conexão
+
+```bash
+curl -sv -o /dev/null -o /dev/null http://api:8000/pedidos http://api:8000/admin 2>&1 | grep -E '^\* (Est|Reus)|^> GET|^< HTTP'
+```
+
+```text
+* Established connection to api (172.19.0.2 port 8000) from 172.19.0.3 port 48106
+> GET /pedidos HTTP/1.1
+< HTTP/1.1 200 OK
+* Reusing existing http: connection with host api
+> GET /admin HTTP/1.1
+< HTTP/1.1 401 Unauthorized
+```
+
+Uma única `Established connection` e, na segunda URL, `Reusing existing ... connection`: o segundo `GET` foi pela mesma conexão TCP, sem novo handshake. O mesmo acontece no pool de conexões do seu cliente HTTP, que reaproveita conexões entre requisições.
+
+### 4. 401 × 403
+
+```bash
+curl -si http://api:8000/admin
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer token-de-leitor' http://api:8000/admin
+curl -s -w '\n%{http_code}\n' -H 'Authorization: Bearer token-de-admin' http://api:8000/admin
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+Server: BaseHTTP/0.6 Python/3.14.5
+Date: Sun, 29 Nov 2026 01:54:44 GMT
+WWW-Authenticate: Bearer
+Content-Length: 0
+
+403
+painel
+200
+```
+
+Sem credencial, `401` com `WWW-Authenticate: Bearer` dizendo **como** se autenticar. Com uma credencial válida de quem não tem acesso, `403`. Num incidente, a diferença aponta para lugares distintos: o `401` manda olhar se o token chega (header ausente, expirado, um proxy que o remove); o `403`, as permissões daquele usuário.
+
+### 5. POST, 201 e os dois redirecionamentos
+
+```bash
+curl -si -X POST -H 'Content-Type: application/json' -d '{"item":"teclado"}' http://api:8000/pedidos
+```
+
+```text
+HTTP/1.1 201 Created
+Server: BaseHTTP/0.6 Python/3.14.5
+Date: Sun, 29 Nov 2026 01:54:44 GMT
+Location: /pedidos/2
+Content-Length: 0
+```
+
+Agora o mesmo `POST` para os endereços antigos, pedindo ao curl que siga redirecionamentos (`-L`). O `-d` já faz o curl usar `POST`:
+
+```bash
+curl -sv -L -d '{"item":"teclado"}' http://api:8000/v1/pedidos 2>&1 | grep -E '^> (GET|POST)|^< HTTP|^< Location'
+curl -sv -L -d '{"item":"teclado"}' http://api:8000/v2/pedidos 2>&1 | grep -E '^> (GET|POST)|^< HTTP|^< Location'
+```
+
+```text
+> POST /v1/pedidos HTTP/1.1
+< HTTP/1.1 301 Moved Permanently
+< Location: /pedidos
+> GET /pedidos HTTP/1.1
+< HTTP/1.1 200 OK
+
+> POST /v2/pedidos HTTP/1.1
+< HTTP/1.1 308 Permanent Redirect
+< Location: /pedidos
+> POST /pedidos HTTP/1.1
+< HTTP/1.1 201 Created
+```
+
+Com o `301`, o curl seguiu como `GET` e devolveu a **lista** de pedidos com `200`: o pedido não foi criado e nenhum erro apareceu. Com o `308`, o `POST` foi refeito com o corpo e criou o pedido. Se você migrar rotas de API que recebem escrita, use `308` (ou `307`).
+
+<Callout tipo="dica">
+O `-L` segue até 50 redirecionamentos. Se o servidor manda de `/a` para `/b` e de `/b` de volta para `/a`, o curl desiste com `curl: (47) Maximum (50) redirects followed`, e o navegador mostra “too many redirects”. Rodar `curl -sv -L --max-redirs 5` e ler as linhas `< Location` mostra o ciclo. O [laboratório](../../projeto/) tem um chamado em que esse é o melhor primeiro comando.
+</Callout>
+
+### 6. Para onde vai a query string
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' 'http://api:8000/pedidos?cpf=12345678900&senha=hunter2'
+```
+
+Digite `exit` para sair do kit e veja o log do servidor:
+
+```bash
+docker logs api
+```
+
+```text
+172.19.0.3 - - [29/Nov/2026 01:54:44] "GET /pedidos HTTP/1.1" 200 -
+172.19.0.3 - - [29/Nov/2026 01:54:44] "GET /admin HTTP/1.1" 401 -
+...
+172.19.0.3 - - [29/Nov/2026 01:54:44] "POST /v1/pedidos HTTP/1.1" 301 -
+172.19.0.3 - - [29/Nov/2026 01:54:44] "GET /pedidos HTTP/1.1" 200 -
+172.19.0.3 - - [29/Nov/2026 01:54:44] "GET /pedidos?cpf=12345678900&senha=hunter2 HTTP/1.1" 200 -
+```
+
+O log de acesso registra a **linha de requisição**, e a query faz parte dela. O mesmo vale para o log do Nginx, do balanceador, da CDN e do APM, para o histórico do navegador e para o header `Referer`. (Na política padrão dos navegadores atuais, `strict-origin-when-cross-origin`, o `Referer` enviado a **outro** site leva só a origem, sem caminho nem query; a URL completa vai para a mesma origem ou quando a página afrouxa a política com `Referrer-Policy`.) O HTTPS não muda nada disso: a query viaja cifrada, mas chega legível a cada ponto que termina o TLS e grava logs. O `Authorization` e o corpo não aparecem: nenhum servidor de log comum os grava por padrão. Dado sensível vai em header ou no corpo de um `POST`, nunca na URL.
+
+### 7. Limpe
+
+```bash
+docker rm -f api
+docker network rm aula-http
+```
+
+## Resumo
+
+- Uma requisição HTTP é linha de requisição (método, caminho, versão), headers, linha vazia e corpo; a resposta troca a primeira linha pelo status. `curl -v` mostra tudo isso com `>` e `<`.
+- **Seguro** = não altera nada; **idempotente** = repetir dá no mesmo. `GET`, `PUT` e `DELETE` podem ser repetidos com segurança; `POST` não.
+- **401** é “não autenticado” (falta ou falha a credencial); **403** é “autenticado, mas sem permissão”.
+- **301/302** podem transformar `POST` em `GET`; **303** pede o `GET` de propósito; **307/308** mantêm método e corpo. `301` e `308` ficam em cache no navegador.
+- Keep-alive é o padrão do HTTP/1.1: a conexão TCP é reaproveitada, mas carrega uma requisição de cada vez.
+- A query string vai parar em logs, histórico e `Referer`: não é lugar de dado sensível.
+
+<NaReuniao
+  frases={[
+    "Isso é 401, não 403: o servidor nem sabe quem é o usuário. Antes de mexer em permissão, vamos ver se o header Authorization está chegando.",
+    "Essa rota recebe POST, então o redirecionamento tem que ser 308; com 301, o cliente refaz como GET e o pedido some sem erro.",
+    "O retry automático só pode valer para métodos idempotentes; para o POST de pagamento, precisamos de uma Idempotency-Key.",
+  ]}
+  mitos={[
+    { mito: "GET não tem corpo, então é seguro mandar dados sensíveis na query.", verdade: "A query faz parte da URL: fica gravada nos logs de acesso de cada servidor e proxy no caminho, no histórico do navegador e pode vazar no Referer. Com HTTPS ela viaja cifrada, mas chega legível a cada ponto que termina o TLS e grava logs. E um GET até pode ter corpo, mas sem semântica definida (servidores e proxies o ignoram ou rejeitam), então isso não é alternativa: dado sensível vai em header ou no corpo de um POST." },
+    { mito: "401 e 403 são a mesma coisa: acesso negado.", verdade: "401 é falta de autenticação válida (o servidor não sabe quem você é); 403 é falta de permissão para quem ele já sabe quem é. A correção de um não resolve o outro." },
+  ]}
+/>
+
+<Quiz
+  id="redes/medio/http-por-dentro"
+  perguntas={[
+    {
+      enunciado: "Um cliente manda POST /v1/pedidos com um JSON, recebe 301 com Location: /v2/pedidos e segue o redirecionamento. O que acontece em seguida, na prática?",
+      alternativas: [
+        { texto: "O cliente refaz o POST com o mesmo corpo em /v2/pedidos, porque o redirecionamento é permanente.", explicacao: "Esse é o comportamento do 308. Com 301, navegadores e o curl trocam o POST por GET." },
+        { texto: "O cliente recusa o redirecionamento, porque um POST nunca pode ser redirecionado.", explicacao: "POST pode ser redirecionado; o que muda é se o método é mantido, e isso depende do status." },
+        { texto: "O cliente faz um GET em /v2/pedidos, sem o corpo, e o pedido não é criado.", correta: true, explicacao: "Por motivos históricos, 301 e 302 são seguidos como GET. Para manter método e corpo, use 307 ou 308." },
+      ],
+    },
+    {
+      enunciado: "Um usuário autenticado tenta acessar o painel de administração sem ter o papel de admin. Qual status a API deveria devolver?",
+      alternativas: [
+        { texto: "403 Forbidden, porque a identidade é conhecida e não tem permissão.", correta: true, explicacao: "403 é recusa para alguém já identificado (ou independente de identidade). Trocar de token só resolve se o novo usuário tiver o papel." },
+        { texto: "401 Unauthorized, porque ele não está autorizado.", explicacao: "Apesar do nome, 401 quer dizer que falta autenticação válida. Aqui o servidor sabe quem é o usuário." },
+        { texto: "404 Not Found, sempre, para não revelar que a rota existe.", explicacao: "Algumas APIs escondem recursos com 404, mas isso é uma escolha de segurança, não o significado padrão para falta de permissão." },
+        { texto: "405 Method Not Allowed, porque o método não é permitido para ele.", explicacao: "405 diz que o caminho não aceita aquele método para ninguém. Não tem relação com o usuário." },
+      ],
+    },
+    {
+      enunciado: "A conexão cai no meio da resposta. Qual destas requisições um cliente HTTP pode repetir automaticamente sem risco de efeito duplicado?",
+      alternativas: [
+        { texto: "POST /pagamentos com o valor da compra.", explicacao: "POST não é idempotente: a primeira tentativa pode ter sido processada, e a repetição cobraria duas vezes. Sem uma Idempotency-Key, não repita." },
+        { texto: "PUT /pedidos/7 com o pedido completo.", correta: true, explicacao: "PUT é idempotente: substituir o recurso pelo mesmo conteúdo duas vezes deixa o servidor no mesmo estado." },
+        { texto: "PATCH /contas/3 que soma 100 ao saldo.", explicacao: "Um PATCH que soma um valor não é idempotente: cada repetição soma de novo." },
+      ],
+    },
+    {
+      enunciado: "No curl -v de duas URLs do mesmo servidor aparece uma vez Established connection e, na segunda, Reusing existing connection. O que isso mostra?",
+      alternativas: [
+        { texto: "Que o keep-alive reaproveitou a conexão TCP, sem novo handshake.", correta: true, explicacao: "No HTTP/1.1, a conexão é persistente por padrão. Reaproveitar economiza o handshake TCP e, no HTTPS, o TLS." },
+        { texto: "Que as duas requisições foram enviadas ao mesmo tempo, multiplexadas na mesma conexão.", explicacao: "No HTTP/1.1, uma conexão carrega uma requisição por vez. Multiplexar é coisa do HTTP/2." },
+        { texto: "Que a segunda resposta veio do cache do curl, sem ir ao servidor.", explicacao: "O curl não tem cache de respostas. A requisição foi enviada; só a conexão TCP foi reaproveitada." },
+      ],
+    },
+  ]}
+/>

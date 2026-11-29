@@ -1,0 +1,6 @@
+# Correção de referência da etapa 6 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A api só aceitava a origem http://localhost:3000; o front é servido em http://localhost:8081.
+services:
+  api:
+    environment:
+      CORS_ORIGENS: http://localhost:8081
