@@ -130,16 +130,13 @@ printf '%s\n' "$saida" | grep -q "AINDA COM PROBLEMA" \
 if [ -n "$ps" ]; then
   echo "==> verificar.ps1 sem correção (precisa falhar com AINDA COM PROBLEMA)"
   if saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)"; then
-    printf '%s
-' "$saida"
+    printf '%s\n' "$saida"
     falhar "verificar.ps1 passou sem a correção"
   fi
-  saida="$(printf '%s
-' "$saida" | tr -d '')"
-  printf '%s
-' "$saida"
-  printf '%s
-' "$saida" | grep -q "AINDA COM PROBLEMA"     || falhar "verificar.ps1 saiu com erro sem imprimir AINDA COM PROBLEMA"
+  saida="$(printf '%s\n' "$saida" | tr -d '\r')"
+  printf '%s\n' "$saida"
+  printf '%s\n' "$saida" | grep -q "AINDA COM PROBLEMA" \
+    || falhar "verificar.ps1 saiu com erro sem imprimir AINDA COM PROBLEMA"
 fi
 
 # 3. Com a correção de referência: o verificar precisa passar.
@@ -150,14 +147,11 @@ echo "==> verificar com correção (precisa passar)"
 sh "$verificar" || falhar "verificar.sh falhou com a correção de referência"
 if [ -n "$ps" ]; then
   echo "==> verificar.ps1 com correção (precisa passar)"
-  saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)"     || { printf '%s
-' "$saida"; falhar "verificar.ps1 falhou com a correção de referência"; }
-  saida="$(printf '%s
-' "$saida" | tr -d '')"
-  printf '%s
-' "$saida"
-  printf '%s
-' "$saida" | grep -qx "OK" || falhar "verificar.ps1 não imprimiu OK"
+  saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)" \
+    || { printf '%s\n' "$saida"; falhar "verificar.ps1 falhou com a correção de referência"; }
+  saida="$(printf '%s\n' "$saida" | tr -d '\r')"
+  printf '%s\n' "$saida"
+  printf '%s\n' "$saida" | grep -qx "OK" || falhar "verificar.ps1 não imprimiu OK"
 fi
 
 echo "==> etapa $n de $curso: OK"
