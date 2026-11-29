@@ -4,7 +4,7 @@
 
 Este projeto não pede para você construir nada. Ele pede para você **investigar**.
 
-São oito chamados, cada um como chegaria no trabalho: alguém descreve um sintoma ("o cliente recebe conexão recusada", "a chamada fica carregando até dar timeout") e pede ajuda. Cada chamado vem com um cenário pronto em Docker Compose, que sobe com um comando e reproduz o sintoma na sua máquina. O seu trabalho é descobrir **por que** aquilo acontece, provar com comandos e saídas reais, aplicar uma correção e saber explicar o que houve em poucas frases, como faria numa reunião.
+São oito chamados, cada um como chegaria no trabalho: alguém descreve um sintoma ("o cliente não consegue se conectar", "a chamada fica carregando até dar timeout") e pede ajuda. Cada chamado vem com um cenário pronto em Docker Compose, que sobe com um comando e reproduz o sintoma na sua máquina. O seu trabalho é descobrir **por que** aquilo acontece, provar com comandos e saídas reais, aplicar uma correção e saber explicar o que houve em poucas frases, como faria numa reunião.
 
 Os arquivos do cenário parecem corretos de propósito. A causa não está escrita em lugar nenhum do zip: ela só aparece com ferramentas (`curl`, `dig`, `ss`, `tcpdump`, `openssl` e companhia), do jeito que aparece num ambiente real. Chutar não adianta; o método de diagnóstico por camadas das aulas, sim.
 
@@ -101,7 +101,7 @@ Checklist do laboratório, uma etapa por chamado, na ordem em que as aulas prepa
 - [ ] Correção em `cenarios/etapa-1/correcao.yaml` que faz o `verificar` passar
 - [ ] Explicação de reunião curta e consistente com a causa
 
-### Etapa 2 — O cliente recebe conexão recusada na API
+### Etapa 2 — O cliente não consegue se conectar à API
 - [ ] Relatório completo em `diagnosticos/etapa-2.md`
 - [ ] Causa identificada com evidência reproduzível
 - [ ] Correção em `cenarios/etapa-2/correcao.yaml` que faz o `verificar` passar
