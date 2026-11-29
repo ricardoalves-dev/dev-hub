@@ -1,0 +1,17 @@
+services:
+  api:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-7-api:1.0.0
+    cap_add: [NET_ADMIN]
+
+  proxy:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-7-proxy:1.0.0
+    depends_on: [api]
+    networks:
+      default:
+        aliases:
+          - api.interno.lab
+
+  ferramentas:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-7-ferramentas:1.0.0
+    command: sleep infinity
+    init: true
