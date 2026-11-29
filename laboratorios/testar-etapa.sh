@@ -30,6 +30,9 @@
 #   AINDA COM PROBLEMA. Exige também o serviço `ferramentas` rodando, para que uma pilha
 #   quebrada não conte como "problema reproduzido".
 #   O verificar.sh precisa ser POSIX sh (roda com `sh`, sem recursos de bash).
+#   Se houver PowerShell (`pwsh`, senão `powershell.exe`), o verificar.ps1 também roda nas duas
+#   rodadas, com as mesmas expectativas do verificar.sh e LAB_COMPOSE_ARGS no ambiente. Sem
+#   PowerShell, o script avisa e segue só com o verificar.sh.
 #
 # Contrato das correções (correcao-referencia.yaml e o correcao.yaml do aluno):
 #   Caminhos relativos num arquivo -f extra resolvem a partir da pasta do PRIMEIRO -f
@@ -105,6 +108,17 @@ fi
 # Sem o ferramentas de pé o verificar falharia por outro motivo: isso não reproduz o chamado.
 docker compose $LAB_COMPOSE_ARGS ps --status running --services | grep -qx ferramentas \
   || falhar "o serviço ferramentas não está rodando sem a correção: a pilha não subiu"
+# PowerShell opcional, para testar também o verificar.ps1.
+ps=""
+if command -v pwsh >/dev/null 2>&1; then ps=pwsh
+elif command -v powershell.exe >/dev/null 2>&1; then ps=powershell.exe
+else echo "aviso: sem PowerShell (pwsh/powershell.exe); verificar.ps1 não será testado" >&2
+fi
+verificar_ps1="$dir_cen/verificar.ps1"
+if [ -n "$ps" ]; then
+  [ -f "$verificar_ps1" ] || falhar "arquivo não encontrado: $verificar_ps1"
+fi
+
 echo "==> verificar sem correção (precisa falhar com AINDA COM PROBLEMA)"
 if saida="$(sh "$verificar" 2>&1)"; then
   printf '%s\n' "$saida"
@@ -113,6 +127,20 @@ fi
 printf '%s\n' "$saida"
 printf '%s\n' "$saida" | grep -q "AINDA COM PROBLEMA" \
   || falhar "verificar.sh saiu com erro sem imprimir AINDA COM PROBLEMA: falha inesperada"
+if [ -n "$ps" ]; then
+  echo "==> verificar.ps1 sem correção (precisa falhar com AINDA COM PROBLEMA)"
+  if saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)"; then
+    printf '%s
+' "$saida"
+    falhar "verificar.ps1 passou sem a correção"
+  fi
+  saida="$(printf '%s
+' "$saida" | tr -d '')"
+  printf '%s
+' "$saida"
+  printf '%s
+' "$saida" | grep -q "AINDA COM PROBLEMA"     || falhar "verificar.ps1 saiu com erro sem imprimir AINDA COM PROBLEMA"
+fi
 
 # 3. Com a correção de referência: o verificar precisa passar.
 export LAB_COMPOSE_ARGS="-f $compose -f $correcao -p $projeto"
@@ -120,5 +148,16 @@ echo "==> subindo com a correção de referência"
 docker compose $LAB_COMPOSE_ARGS up -d --wait || falhar "'up --wait' com a correção terminou com erro"
 echo "==> verificar com correção (precisa passar)"
 sh "$verificar" || falhar "verificar.sh falhou com a correção de referência"
+if [ -n "$ps" ]; then
+  echo "==> verificar.ps1 com correção (precisa passar)"
+  saida="$("$ps" -NoProfile -ExecutionPolicy Bypass -File "$verificar_ps1" 2>&1)"     || { printf '%s
+' "$saida"; falhar "verificar.ps1 falhou com a correção de referência"; }
+  saida="$(printf '%s
+' "$saida" | tr -d '')"
+  printf '%s
+' "$saida"
+  printf '%s
+' "$saida" | grep -qx "OK" || falhar "verificar.ps1 não imprimiu OK"
+fi
 
 echo "==> etapa $n de $curso: OK"

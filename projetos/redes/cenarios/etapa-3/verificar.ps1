@@ -25,7 +25,7 @@ if ($rodando -notcontains 'ferramentas') {
 }
 
 # Sintoma: de dentro da rede do cenário, o nome da api responde 200 em /health e o corpo é o da api?
-$saida = "$(& docker compose @argsCompose exec -T ferramentas curl -s -w '\n%{http_code}' --max-time 5 http://api.interno.lab:8080/health 2>$null)".Trim()
+$saida = ((& docker compose @argsCompose exec -T ferramentas curl -s -w '\n%{http_code}' --max-time 5 http://api.interno.lab:8080/health 2>$null) -join "`n").Trim()
 $codigo = ($saida -split "`n" | Select-Object -Last 1).Trim()
 if ($codigo -eq '200' -and $saida -match '"status":"ok"') {
   Write-Output 'OK'

@@ -22,6 +22,8 @@ docker compose exec ferramentas bash
 
 Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e porta um serviço está escutando, rode o comando dentro dele (`docker compose exec <serviço> ...`), não no seu computador.
 
+Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço assim, use `docker compose cp <serviço>:<caminho> -`.
+
 Para derrubar tudo ao final: `docker compose down`.
 
 ## Ajustes que você pode fazer no correcao.yaml
