@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Testa uma etapa do laboratório de diagnóstico de ponta a ponta.
+#
+# Uso: laboratorios/testar-etapa.sh <curso> <N>      (ex.: laboratorios/testar-etapa.sh redes 1)
+#
+# O que faz:
+#   1. Build local de cada serviço da etapa (toda pasta laboratorios/<curso>/etapa-N/<servico>/
+#      com Dockerfile), com o mesmo nome publicado no GHCR:
+#        ghcr.io/ricardoalves-dev/dev-hub-lab-<curso>-etapa-N-<servico>:<VERSION>
+#      O contexto de build é laboratorios/<curso>, para os Dockerfiles poderem usar COPY comum/...
+#   2. Sobe projetos/<curso>/cenarios/etapa-N/compose.yaml (compose up -d --wait) e exige que
+#      o verificar.sh FALHE (o chamado ainda está aberto).
+#   3. Sobe de novo acrescentando laboratorios/<curso>/etapa-N/correcao-referencia.yaml e exige
+#      que o verificar.sh PASSE.
+#   4. Sempre derruba tudo no fim (down -v), inclusive em caso de erro.
+#   Sai com código diferente de 0 em qualquer desvio.
+#
+# Contrato com o verificar.sh de cada etapa (variável LAB_COMPOSE_ARGS):
+#   O verificar.sh roda comandos como
+#     docker compose $LAB_COMPOSE_ARGS exec -T ferramentas ...
+#   - Se LAB_COMPOSE_ARGS estiver definida, ela é usada literalmente como os argumentos de
+#     arquivos e projeto do compose (este script a define com -f ... -p lab-<curso>-<N>).
+#   - Se não estiver definida (uso pelo aluno), o padrão é "-f <pasta do verificar>/compose.yaml",
+#     mais "-f <pasta do verificar>/correcao.yaml" se esse arquivo existir. Sem -p, o compose usa
+#     o nome da pasta como projeto, o mesmo de um `docker compose up` rodado nela.
+#   Como a variável é expandida sem aspas, os caminhos nela não podem ter espaços (os deste
+#   script são relativos à raiz do repositório e não têm).
+#   O verificar.sh imprime OK (saída 0) ou AINDA COM PROBLEMA (saída diferente de 0).
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "uso: $0 <curso> <N>" >&2
+  exit 2
+fi
+
+curso="$1"
+n="$2"
+raiz="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$raiz"
+
+dir_lab="laboratorios/$curso/etapa-$n"
+dir_cen="projetos/$curso/cenarios/etapa-$n"
+compose="$dir_cen/compose.yaml"
+correcao="$dir_lab/correcao-referencia.yaml"
+verificar="$dir_cen/verificar.sh"
+projeto="lab-$curso-$n"
+
+falhar() {
+  echo "FALHA: $*" >&2
+  exit 1
+}
+
+for arquivo in "$compose" "$verificar" "$correcao"; do
+  [ -f "$arquivo" ] || falhar "arquivo não encontrado: $arquivo"
+done
+
+# 1. Build das imagens da etapa.
+servicos=0
+for dockerfile in "$dir_lab"/*/Dockerfile; do
+  [ -f "$dockerfile" ] || continue
+  pasta="$(dirname "$dockerfile")"
+  servico="$(basename "$pasta")"
+  [ -f "$pasta/VERSION" ] || falhar "sem VERSION em $pasta"
+  versao="$(tr -d '[:space:]' < "$pasta/VERSION")"
+  [ -n "$versao" ] || falhar "VERSION vazio em $pasta"
+  imagem="ghcr.io/ricardoalves-dev/dev-hub-lab-$curso-etapa-$n-$servico:$versao"
+  echo "==> build $imagem"
+  docker build -t "$imagem" -f "$dockerfile" "laboratorios/$curso"
+  servicos=$((servicos + 1))
+done
+[ "$servicos" -gt 0 ] || falhar "nenhum Dockerfile em $dir_lab/*/"
+
+derrubar() {
+  echo "==> derrubando o projeto $projeto"
+  docker compose -f "$compose" -f "$correcao" -p "$projeto" down -v --remove-orphans || true
+}
+trap derrubar EXIT
+
+# 2. Sem correção: o verificar precisa falhar.
+export LAB_COMPOSE_ARGS="-f $compose -p $projeto"
+echo "==> subindo sem correção"
+# Na etapa com defeito o --wait pode falhar (um healthcheck que nunca passa, por exemplo);
+# o que decide é o verificar, então aqui só avisamos.
+if ! docker compose $LAB_COMPOSE_ARGS up -d --wait; then
+  echo "aviso: 'up --wait' sem correção terminou com erro; seguindo para o verificar" >&2
+fi
+echo "==> verificar sem correção (precisa falhar)"
+if sh "$verificar"; then
+  falhar "verificar.sh passou sem a correção: o chamado não reproduz o problema"
+fi
+
+# 3. Com a correção de referência: o verificar precisa passar.
+export LAB_COMPOSE_ARGS="-f $compose -f $correcao -p $projeto"
+echo "==> subindo com a correção de referência"
+docker compose $LAB_COMPOSE_ARGS up -d --wait || falhar "'up --wait' com a correção terminou com erro"
+echo "==> verificar com correção (precisa passar)"
+sh "$verificar" || falhar "verificar.sh falhou com a correção de referência"
+
+echo "==> etapa $n de $curso: OK"
