@@ -1,0 +1,7 @@
+# Correção de referência da etapa 2 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# O cookie de sessão valia só para /auth; passa a valer para todo o site, mantendo os atributos
+# de segurança.
+services:
+  api:
+    environment:
+      COOKIE_ATRIBUTOS: "Path=/; HttpOnly; Secure; SameSite=Lax"
