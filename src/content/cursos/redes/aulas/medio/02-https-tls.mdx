@@ -345,8 +345,8 @@ Digite `exit` para sair: o `--rm` remove o container com tudo o que foi criado.
     {
       enunciado: "Um usuário acessa https://banco.com/extrato?conta=123 numa rede Wi-Fi pública. O que o dono da rede consegue ver, num caso típico sem ECH nem DNS cifrado?",
       alternativas: [
+        { texto: "Só o nome banco.com, pelo DNS e pelo SNI; caminho e query, não.", correta: true, explicacao: "Caminho, query, headers e corpo vão dentro do TLS. O nome do site, o IP e a porta ficam visíveis." },
         { texto: "Nada além do IP de destino: com HTTPS, até o nome do site fica cifrado.", explicacao: "O nome vai em claro no SNI do ClientHello e também aparece na consulta DNS." },
-        { texto: "O nome banco.com (pelo DNS e pelo SNI), mas não o caminho /extrato nem a query.", correta: true, explicacao: "Caminho, query, headers e corpo vão dentro do TLS. O nome do site, o IP e a porta ficam visíveis." },
         { texto: "A URL completa, porque a query string não é cifrada pelo TLS.", explicacao: "A query faz parte da requisição HTTP, que vai inteira cifrada. Ela vaza em logs e no histórico, não na rede." },
       ],
     },
@@ -355,16 +355,16 @@ Digite `exit` para sair: o `--rm` remove o container com tudo o que foi criado.
       alternativas: [
         { texto: "O certificado está vencido, e o Chrome tolera certificados vencidos por alguns dias.", explicacao: "Vencimento gera certificate has expired, e o Chrome também bloqueia." },
         { texto: "O nome do site não está no certificado.", explicacao: "Nome errado gera uma mensagem de nome (no alternative certificate subject name matches), não de emissor." },
-        { texto: "O curl do container está desatualizado e não suporta TLS 1.3.", explicacao: "Uma versão incompatível falharia no handshake com erro de protocolo, não na validação da cadeia." },
         { texto: "O servidor não envia a intermediária; o Chrome completa a cadeia sozinho, o curl não.", correta: true, explicacao: "Com um único item na cadeia enviada, falta a intermediária. A correção é configurar a cadeia completa no servidor." },
+        { texto: "O curl do container está desatualizado e não suporta TLS 1.3.", explicacao: "Uma versão incompatível falharia no handshake com erro de protocolo, não na validação da cadeia." },
       ],
     },
     {
       enunciado: "Por que o SNI existe?",
       alternativas: [
-        { texto: "Para o servidor escolher qual certificado apresentar quando vários sites compartilham o mesmo IP, antes de o header Host chegar.", correta: true, explicacao: "O Host só chega cifrado, depois do handshake. O SNI vai no ClientHello justamente para resolver isso." },
-        { texto: "Para cifrar o nome do site durante o handshake.", explicacao: "O SNI vai em texto claro. Quem cifra o nome é o ECH, uma extensão mais recente." },
-        { texto: "Para o cliente informar quais versões de HTTP suporta.", explicacao: "Isso é o ALPN, outra extensão do ClientHello." },
+        { texto: "Para cifrar o nome do site durante o handshake, escondendo-o de quem observa a rede.", explicacao: "O SNI vai em texto claro. Quem cifra o nome é o ECH, uma extensão mais recente." },
+        { texto: "Para o servidor escolher o certificado certo quando vários sites dividem o mesmo IP.", correta: true, explicacao: "O Host só chega cifrado, depois do handshake. O SNI vai no ClientHello justamente para resolver isso." },
+        { texto: "Para o cliente informar ao servidor quais versões de HTTP ele suporta.", explicacao: "Isso é o ALPN, outra extensão do ClientHello." },
       ],
     },
     {

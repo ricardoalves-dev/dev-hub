@@ -36,7 +36,7 @@ Uma **origem** é a combinação de **esquema + host + porta**. Basta uma das tr
 
 ### O que o navegador protege, e de quem
 
-O navegador roda código de qualquer site que você abre, e manda em cada requisição os **cookies** do site de destino. Sem nenhuma regra, um site malicioso aberto numa aba poderia fazer `fetch("https://seu-banco.com/extrato")`: a requisição iria com a sua sessão do banco e o script leria o seu extrato.
+O navegador roda código de qualquer site que você abre, e **pode** mandar, numa requisição para outro site, os **cookies** que guarda desse outro site: um `fetch` com `credentials: "include"` ou um formulário enviado para lá levam os cookies que não tenham restrição de `SameSite`. (O `fetch` comum, sem essa opção, só manda cookies para a própria origem, e os navegadores atuais tratam cookies sem `SameSite` como `Lax`, que já barra boa parte desses envios.) Sem nenhuma regra, um site malicioso aberto numa aba poderia fazer `fetch("https://seu-banco.com/extrato", { credentials: "include" })`: a requisição iria com a sua sessão do banco e o script leria o seu extrato.
 
 A **política de mesma origem** (*same-origin policy*) impede isso: um script pode **mandar** requisições para outras origens, mas o navegador **não entrega a resposta** a ele, a não ser que o servidor de destino autorize. O **CORS** (*Cross-Origin Resource Sharing*) é o mecanismo de autorização: headers com que o servidor diz “a origem X pode ler minhas respostas”.
 
@@ -84,7 +84,7 @@ Por isso, o primeiro passo é sempre a aba **Network** das ferramentas do desenv
 
 ## A analogia: o segurança que carrega o seu crachá
 
-O navegador é um segurança que anda com o seu crachá de funcionário (os cookies) e atende pedidos de qualquer pessoa que você deixou entrar na sala (as abas abertas). Um visitante pede: “busca para mim a ficha do seu chefe no RH”. O segurança vai ao RH, mostra o seu crachá e o RH entrega a ficha. Antes de passar o envelope ao visitante, o segurança confere a lista do RH: “esse visitante pode receber nossos documentos?”. Se não estiver na lista, o envelope fica com ele.
+O navegador é um segurança que guarda o seu crachá de funcionário (os cookies) e atende pedidos de qualquer pessoa que você deixou entrar na sala (as abas abertas). Normalmente ele vai aos outros setores sem o crachá; só o leva quando o visitante pede expressamente (`credentials: "include"`) e o crachá não tem a etiqueta “só uso interno” (`SameSite`). Um visitante pede: “leve o crachá e busque para mim a ficha do seu chefe no RH”. O segurança vai ao RH, mostra o seu crachá e o RH entrega a ficha. Antes de passar o envelope ao visitante, o segurança confere a lista do RH: “esse visitante pode receber nossos documentos?”. Se não estiver na lista, o envelope fica com ele.
 
 Para pedidos mais delicados (preflight), ele liga antes para o RH: “posso mandar uma alteração de cadastro em nome desse visitante?”. Se o RH disser que não, nem leva o pedido.
 
@@ -357,26 +357,26 @@ O [laboratório](../../projeto/) tem um chamado em que o navegador bloqueia o fr
       enunciado: "A página está em http://localhost:3000. Qual destas chamadas é para a mesma origem?",
       alternativas: [
         { texto: "http://127.0.0.1:3000/api, porque localhost e 127.0.0.1 são o mesmo endereço.", explicacao: "A origem compara o texto do host. localhost e 127.0.0.1 são origens diferentes, mesmo apontando para a mesma máquina." },
-        { texto: "http://localhost:3000/api/pedidos?pagina=2.", correta: true, explicacao: "Esquema, host e porta são iguais. O caminho e a query não fazem parte da origem." },
         { texto: "https://localhost:3000/api, porque só o caminho muda.", explicacao: "O esquema mudou de http para https, então a origem é outra." },
+        { texto: "http://localhost:3000/api/pedidos?pagina=2.", correta: true, explicacao: "Esquema, host e porta são iguais. O caminho e a query não fazem parte da origem." },
         { texto: "http://localhost:8080/api, porque o host é o mesmo.", explicacao: "A porta faz parte da origem. 3000 e 8080 são origens diferentes." },
       ],
     },
     {
       enunciado: "O front faz um POST com Content-Type: application/json para a API de outra origem. A aba Network mostra só um OPTIONS com status 401, e o log da API não tem nenhum POST. O que está acontecendo?",
       alternativas: [
-        { texto: "O token do usuário expirou e a API recusou o POST.", explicacao: "O POST nem foi enviado. Quem recebeu 401 foi o OPTIONS do preflight, que nunca leva o header Authorization." },
-        { texto: "O preflight caiu na autenticação, voltou 401 sem autorização de CORS e o navegador não mandou o POST.", correta: true, explicacao: "O preflight precisa ser respondido antes da checagem de token. Como ele falhou, a requisição real nunca saiu." },
-        { texto: "A API não aceita JSON e deveria receber text/plain.", explicacao: "JSON só obriga o preflight; não é o problema. Trocar o Content-Type para fugir do preflight é gambiarra." },
+        { texto: "O preflight foi barrado pela autenticação e o POST nunca saiu.", correta: true, explicacao: "O preflight precisa ser respondido antes da checagem de token. Como ele falhou, a requisição real nunca saiu." },
+        { texto: "O token do usuário expirou e a API recusou o POST com 401 Unauthorized.", explicacao: "O POST nem foi enviado. Quem recebeu 401 foi o OPTIONS do preflight, que nunca leva o header Authorization." },
+        { texto: "A API não aceita JSON; o front deveria mandar o corpo como text/plain.", explicacao: "JSON só obriga o preflight; não é o problema. Trocar o Content-Type para fugir do preflight é gambiarra." },
       ],
     },
     {
       enunciado: "Um colega propõe resolver o bloqueio respondendo Access-Control-Allow-Origin com o valor do header Origin recebido, qualquer que seja, mais Access-Control-Allow-Credentials: true. Qual é o problema?",
       alternativas: [
         { texto: "Nenhum: como o CORS só existe no navegador, essa configuração não afeta a segurança.", explicacao: "Afeta, e muito: é justamente no navegador que estão os cookies do usuário." },
+        { texto: "Qualquer site aberto no navegador do usuário passa a ler a API com a sessão dele.", correta: true, explicacao: "Refletir qualquer origem com credenciais desliga a proteção da política de mesma origem. Use uma lista explícita." },
         { texto: "Só desempenho: o navegador vai fazer um preflight a cada requisição.", explicacao: "O preflight depende do tipo da requisição e pode ser guardado com Max-Age. O problema aqui é outro." },
         { texto: "O navegador recusa essa combinação e o front continua bloqueado.", explicacao: "O navegador recusa * com credenciais, mas aceita uma origem exata, mesmo que copiada do Origin. Por isso a configuração funciona, e é perigosa." },
-        { texto: "Qualquer site aberto no navegador do usuário passa a ler a API com a sessão dele.", correta: true, explicacao: "Refletir qualquer origem com credenciais desliga a proteção da política de mesma origem. Use uma lista explícita." },
       ],
     },
   ]}

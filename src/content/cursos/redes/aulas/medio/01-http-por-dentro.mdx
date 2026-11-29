@@ -83,10 +83,11 @@ Um `3xx` com o header `Location` manda o cliente tentar outro endereço. Os quat
 |---|---|---|
 | `301 Moved Permanently` | sim | sim, na prática (navegadores e o curl trocam `POST` por `GET`) |
 | `302 Found` | não | sim, na prática |
+| `303 See Other` | não | **sim, de propósito**: pede explicitamente um `GET` no `Location` |
 | `307 Temporary Redirect` | não | **não**: repete o mesmo método e corpo |
 | `308 Permanent Redirect` | sim | **não**: repete o mesmo método e corpo |
 
-O `301` e o `302` são antigos, e os clientes se acostumaram a refazer um `POST` redirecionado como `GET`, sem o corpo. O `307` e o `308` foram criados justamente para proibir isso. “Permanente” também tem consequência: navegadores **guardam em cache** um `301` ou `308`, e um redirecionamento errado continua valendo para quem já o recebeu, mesmo depois de corrigido no servidor.
+O `301` e o `302` são antigos, e os clientes se acostumaram a refazer um `POST` redirecionado como `GET`, sem o corpo. O `303` torna a troca explícita: é o “Post/Redirect/Get”, em que o servidor processa o `POST` de um formulário e manda o navegador buscar a página de resultado com `GET` (assim o F5 não reenvia o formulário). O `307` e o `308` foram criados para o caso oposto: proibir a troca. “Permanente” também tem consequência: navegadores **guardam em cache** um `301` ou `308`, e um redirecionamento errado continua valendo para quem já o recebeu, mesmo depois de corrigido no servidor.
 
 ### Headers: os metadados
 
@@ -334,7 +335,7 @@ docker logs api
 172.19.0.3 - - [29/Nov/2026 01:54:44] "GET /pedidos?cpf=12345678900&senha=hunter2 HTTP/1.1" 200 -
 ```
 
-O log de acesso registra a **linha de requisição**, e a query faz parte dela. O mesmo vale para o log do Nginx, do balanceador, da CDN e do APM, para o histórico do navegador e para o header `Referer`, que o navegador pode mandar a outros sites. O `Authorization` e o corpo não aparecem: nenhum servidor de log comum os grava por padrão. Dado sensível vai em header ou no corpo de um `POST`, nunca na URL.
+O log de acesso registra a **linha de requisição**, e a query faz parte dela. O mesmo vale para o log do Nginx, do balanceador, da CDN e do APM, para o histórico do navegador e para o header `Referer`. (Na política padrão dos navegadores atuais, `strict-origin-when-cross-origin`, o `Referer` enviado a **outro** site leva só a origem, sem caminho nem query; a URL completa vai para a mesma origem ou quando a página afrouxa a política com `Referrer-Policy`.) O HTTPS não muda nada disso: a query viaja cifrada, mas chega legível a cada ponto que termina o TLS e grava logs. O `Authorization` e o corpo não aparecem: nenhum servidor de log comum os grava por padrão. Dado sensível vai em header ou no corpo de um `POST`, nunca na URL.
 
 ### 7. Limpe
 
@@ -348,7 +349,7 @@ docker network rm aula-http
 - Uma requisição HTTP é linha de requisição (método, caminho, versão), headers, linha vazia e corpo; a resposta troca a primeira linha pelo status. `curl -v` mostra tudo isso com `>` e `<`.
 - **Seguro** = não altera nada; **idempotente** = repetir dá no mesmo. `GET`, `PUT` e `DELETE` podem ser repetidos com segurança; `POST` não.
 - **401** é “não autenticado” (falta ou falha a credencial); **403** é “autenticado, mas sem permissão”.
-- **301/302** podem transformar `POST` em `GET`; **307/308** mantêm método e corpo. `301` e `308` ficam em cache no navegador.
+- **301/302** podem transformar `POST` em `GET`; **303** pede o `GET` de propósito; **307/308** mantêm método e corpo. `301` e `308` ficam em cache no navegador.
 - Keep-alive é o padrão do HTTP/1.1: a conexão TCP é reaproveitada, mas carrega uma requisição de cada vez.
 - A query string vai parar em logs, histórico e `Referer`: não é lugar de dado sensível.
 
@@ -359,7 +360,7 @@ docker network rm aula-http
     "O retry automático só pode valer para métodos idempotentes; para o POST de pagamento, precisamos de uma Idempotency-Key.",
   ]}
   mitos={[
-    { mito: "GET não tem corpo, então é seguro mandar dados sensíveis na query.", verdade: "A query faz parte da URL: fica gravada nos logs de acesso de cada servidor e proxy no caminho, no histórico do navegador e pode vazar no Referer. Mesmo com HTTPS, ela chega legível a todos esses logs. Dado sensível vai em header ou no corpo." },
+    { mito: "GET não tem corpo, então é seguro mandar dados sensíveis na query.", verdade: "A query faz parte da URL: fica gravada nos logs de acesso de cada servidor e proxy no caminho, no histórico do navegador e pode vazar no Referer. Com HTTPS ela viaja cifrada, mas chega legível a cada ponto que termina o TLS e grava logs. E um GET até pode ter corpo, mas sem semântica definida (servidores e proxies o ignoram ou rejeitam), então isso não é alternativa: dado sensível vai em header ou no corpo de um POST." },
     { mito: "401 e 403 são a mesma coisa: acesso negado.", verdade: "401 é falta de autenticação válida (o servidor não sabe quem você é); 403 é falta de permissão para quem ele já sabe quem é. A correção de um não resolve o outro." },
   ]}
 />
@@ -371,33 +372,33 @@ docker network rm aula-http
       enunciado: "Um cliente manda POST /v1/pedidos com um JSON, recebe 301 com Location: /v2/pedidos e segue o redirecionamento. O que acontece em seguida, na prática?",
       alternativas: [
         { texto: "O cliente refaz o POST com o mesmo corpo em /v2/pedidos, porque o redirecionamento é permanente.", explicacao: "Esse é o comportamento do 308. Com 301, navegadores e o curl trocam o POST por GET." },
-        { texto: "O cliente faz um GET em /v2/pedidos, sem o corpo, e o pedido não é criado.", correta: true, explicacao: "Por motivos históricos, 301 e 302 são seguidos como GET. Para manter método e corpo, use 307 ou 308." },
         { texto: "O cliente recusa o redirecionamento, porque um POST nunca pode ser redirecionado.", explicacao: "POST pode ser redirecionado; o que muda é se o método é mantido, e isso depende do status." },
+        { texto: "O cliente faz um GET em /v2/pedidos, sem o corpo, e o pedido não é criado.", correta: true, explicacao: "Por motivos históricos, 301 e 302 são seguidos como GET. Para manter método e corpo, use 307 ou 308." },
       ],
     },
     {
       enunciado: "Um usuário autenticado tenta acessar o painel de administração sem ter o papel de admin. Qual status a API deveria devolver?",
       alternativas: [
+        { texto: "403 Forbidden, porque a identidade é conhecida e não tem permissão.", correta: true, explicacao: "403 é recusa para alguém já identificado (ou independente de identidade). Trocar de token só resolve se o novo usuário tiver o papel." },
         { texto: "401 Unauthorized, porque ele não está autorizado.", explicacao: "Apesar do nome, 401 quer dizer que falta autenticação válida. Aqui o servidor sabe quem é o usuário." },
         { texto: "404 Not Found, sempre, para não revelar que a rota existe.", explicacao: "Algumas APIs escondem recursos com 404, mas isso é uma escolha de segurança, não o significado padrão para falta de permissão." },
         { texto: "405 Method Not Allowed, porque o método não é permitido para ele.", explicacao: "405 diz que o caminho não aceita aquele método para ninguém. Não tem relação com o usuário." },
-        { texto: "403 Forbidden, porque a identidade é conhecida e não tem permissão.", correta: true, explicacao: "403 é recusa para alguém já identificado (ou independente de identidade). Trocar de token só resolve se o novo usuário tiver o papel." },
       ],
     },
     {
       enunciado: "A conexão cai no meio da resposta. Qual destas requisições um cliente HTTP pode repetir automaticamente sem risco de efeito duplicado?",
       alternativas: [
-        { texto: "PUT /pedidos/7 com o pedido completo.", correta: true, explicacao: "PUT é idempotente: substituir o recurso pelo mesmo conteúdo duas vezes deixa o servidor no mesmo estado." },
         { texto: "POST /pagamentos com o valor da compra.", explicacao: "POST não é idempotente: a primeira tentativa pode ter sido processada, e a repetição cobraria duas vezes. Sem uma Idempotency-Key, não repita." },
+        { texto: "PUT /pedidos/7 com o pedido completo.", correta: true, explicacao: "PUT é idempotente: substituir o recurso pelo mesmo conteúdo duas vezes deixa o servidor no mesmo estado." },
         { texto: "PATCH /contas/3 que soma 100 ao saldo.", explicacao: "Um PATCH que soma um valor não é idempotente: cada repetição soma de novo." },
       ],
     },
     {
       enunciado: "No curl -v de duas URLs do mesmo servidor aparece uma vez Established connection e, na segunda, Reusing existing connection. O que isso mostra?",
       alternativas: [
-        { texto: "Que as duas requisições foram enviadas ao mesmo tempo, multiplexadas.", explicacao: "No HTTP/1.1, uma conexão carrega uma requisição por vez. Multiplexar é coisa do HTTP/2." },
+        { texto: "Que o keep-alive reaproveitou a conexão TCP, sem novo handshake.", correta: true, explicacao: "No HTTP/1.1, a conexão é persistente por padrão. Reaproveitar economiza o handshake TCP e, no HTTPS, o TLS." },
+        { texto: "Que as duas requisições foram enviadas ao mesmo tempo, multiplexadas na mesma conexão.", explicacao: "No HTTP/1.1, uma conexão carrega uma requisição por vez. Multiplexar é coisa do HTTP/2." },
         { texto: "Que a segunda resposta veio do cache do curl, sem ir ao servidor.", explicacao: "O curl não tem cache de respostas. A requisição foi enviada; só a conexão TCP foi reaproveitada." },
-        { texto: "Que o keep-alive manteve a conexão TCP aberta e a segunda requisição não pagou um novo handshake.", correta: true, explicacao: "No HTTP/1.1, a conexão é persistente por padrão. Reaproveitar economiza o handshake TCP e, no HTTPS, o TLS." },
       ],
     },
   ]}

@@ -47,13 +47,14 @@ O HTTP/3 troca o TCP pelo **QUIC**, um protocolo de transporte que roda sobre **
 - **Streams independentes no transporte.** O QUIC sabe a que stream cada pacote pertence. Uma perda atrasa só aquele stream; os outros continuam sendo entregues.
 - **Handshake combinado.** O TLS 1.3 é parte do QUIC: transporte e criptografia são combinados na mesma ida e volta. Uma conexão nova gasta **1 RTT** antes do primeiro byte de HTTP, contra 2 do TCP + TLS 1.3 (veja a [aula de HTTPS e TLS](../https-tls/)). Em reconexões, o 0-RTT existe, com a mesma ressalva de replay.
 - **Migração de conexão.** A conexão é identificada por um ID, não pelo par IP e porta. O celular que troca do Wi-Fi para o 4G continua a mesma conexão, sem refazer handshake.
+- **Compressão de headers sem fila.** O HPACK do HTTP/2 supõe que os quadros chegam na ordem exata em que saíram, o que o TCP garantia. Com streams independentes, essa garantia sumiu, e o HTTP/3 usa o **QPACK**, uma variante feita para não reintroduzir o bloqueio de cabeça de fila na compressão.
 - **Quase tudo cifrado**, inclusive boa parte dos cabeçalhos do próprio transporte, o que impede equipamentos no caminho de mexer no protocolo.
 
 Por que UDP, e não um protocolo novo sobre IP? Porque a internet está cheia de firewalls e NATs que só deixam passar TCP e UDP. Um protocolo de transporte novo não atravessaria. Pelo mesmo motivo, há redes corporativas que bloqueiam UDP na porta 443, e por isso todo cliente HTTP/3 sabe **voltar para o HTTP/2** sobre TCP.
 
 ### Como o cliente descobre o HTTP/3
 
-O QUIC não usa a conexão TCP, então não há ALPN do TCP para negociar. O cliente descobre de dois jeitos:
+O QUIC também negocia a versão por ALPN (`h3`), dentro do handshake TLS dele. O problema é anterior: o cliente precisa saber, **antes** de conectar, que vale a pena tentar QUIC em UDP naquele servidor, em vez de abrir a conexão TCP de sempre. Ele descobre de dois jeitos:
 
 - o servidor anuncia, numa resposta HTTP/1.1 ou HTTP/2, o header `Alt-Svc: h3=":443"`, e o cliente passa a tentar QUIC nas próximas conexões;
 - o DNS publica um registro do tipo **HTTPS** com `alpn="h3,h2"`, e o cliente já pode tentar QUIC na primeira.
@@ -214,34 +215,34 @@ Digite `exit` para sair do kit.
     {
       enunciado: "Numa rede móvel com 2% de perda de pacotes, um site com HTTP/2 carrega mais devagar que a versão antiga com HTTP/1.1. Qual é a explicação mais provável?",
       alternativas: [
-        { texto: "O HTTP/2 não comprime headers, e o volume extra pesa na rede móvel.", explicacao: "O HTTP/2 comprime headers com HPACK. O problema aqui é a perda, não o volume." },
-        { texto: "Com uma conexão TCP só, cada perda trava todos os streams até a retransmissão; com seis conexões, a perda trava só uma.", correta: true, explicacao: "É o bloqueio de cabeça de fila do TCP. O HTTP/3 resolve isso com streams independentes no QUIC." },
-        { texto: "O HTTP/2 faz um handshake TLS a mais por requisição.", explicacao: "Pelo contrário: com uma conexão só, o handshake acontece uma vez para todas as requisições." },
+        { texto: "O HTTP/2 não comprime headers, e o volume extra pesa justamente na rede móvel.", explicacao: "O HTTP/2 comprime headers com HPACK. O problema aqui é a perda, não o volume." },
+        { texto: "O HTTP/2 faz um handshake TLS a mais para cada requisição multiplexada.", explicacao: "Pelo contrário: com uma conexão só, o handshake acontece uma vez para todas as requisições." },
+        { texto: "Uma perda no TCP trava todos os streams da conexão única.", correta: true, explicacao: "É o bloqueio de cabeça de fila do TCP; com as seis conexões do HTTP/1.1, uma perda trava só uma delas. O HTTP/3 resolve isso com streams independentes no QUIC." },
       ],
     },
     {
       enunciado: "Por que o HTTP/3 roda sobre UDP, e não sobre um protocolo de transporte novo direto sobre o IP?",
       alternativas: [
-        { texto: "Porque o UDP já é confiável e dispensa retransmissão.", explicacao: "O UDP não confirma nem retransmite nada. Quem faz isso é o QUIC, por cima dele." },
-        { texto: "Porque o UDP é cifrado por padrão.", explicacao: "O UDP não cifra nada. A criptografia vem do TLS 1.3, embutido no QUIC." },
-        { texto: "Porque firewalls e NATs da internet só deixam passar protocolos conhecidos, como TCP e UDP.", correta: true, explicacao: "Um protocolo novo sobre IP seria barrado em boa parte das redes. Sobre UDP, o QUIC atravessa, e implementa a confiabilidade por conta própria." },
+        { texto: "Porque firewalls e NATs só deixam passar TCP e UDP.", correta: true, explicacao: "Um protocolo novo sobre IP seria barrado em boa parte das redes. Sobre UDP, o QUIC atravessa, e implementa a confiabilidade por conta própria." },
+        { texto: "Porque o UDP já é confiável e dispensa retransmissão própria.", explicacao: "O UDP não confirma nem retransmite nada. Quem faz isso é o QUIC, por cima dele." },
+        { texto: "Porque o UDP é cifrado por padrão, e o TLS seria redundante.", explicacao: "O UDP não cifra nada. A criptografia vem do TLS 1.3, embutido no QUIC." },
       ],
     },
     {
       enunciado: "Quatro requisições paralelas com curl --http2 mostram a mesma porta local e num_connects 1, 0, 0, 0. O que isso indica?",
       alternativas: [
-        { texto: "As quatro requisições foram multiplexadas como streams numa única conexão TCP.", correta: true, explicacao: "Mesma porta local, uma conexão nova só: as outras três usaram a conexão já aberta, em paralelo." },
         { texto: "Três requisições falharam e só a primeira chegou ao servidor.", explicacao: "num_connects 0 quer dizer que a requisição reaproveitou uma conexão existente, não que falhou." },
         { texto: "O curl caiu para HTTP/1.1 com keep-alive e mandou uma requisição depois da outra.", explicacao: "O http_version mostraria 1.1. E o keep-alive serializa as requisições; aqui elas foram paralelas." },
         { texto: "O servidor usou HTTP/3, que reaproveita conexões entre portas.", explicacao: "O curl do kit nem suporta HTTP/3, e a versão foi forçada para HTTP/2." },
+        { texto: "As quatro requisições foram multiplexadas como streams numa única conexão TCP.", correta: true, explicacao: "Mesma porta local, uma conexão nova só: as outras três usaram a conexão já aberta, em paralelo." },
       ],
     },
     {
       enunciado: "Uma API tem tempo até o primeiro byte de 2 s porque cada requisição faz uma consulta pesada no banco. O time propõe migrar a borda para HTTP/3. O que esperar?",
       alternativas: [
         { texto: "Uma queda grande no tempo de resposta, porque o QUIC elimina a latência de rede.", explicacao: "O QUIC economiza idas e voltas na conexão, alguns milissegundos. Os 2 s estão no banco." },
+        { texto: "Pouca diferença: o gargalo é o banco, e a versão do HTTP não muda isso.", correta: true, explicacao: "HTTP/2 e HTTP/3 otimizam o transporte entre cliente e borda. Um backend lento continua lento." },
         { texto: "Um aumento de erros, porque o UDP perde dados.", explicacao: "O QUIC é confiável. O risco real é UDP bloqueado em algumas redes, e aí o cliente volta para o HTTP/2." },
-        { texto: "Pouca diferença: o gargalo é o processamento no servidor, que a versão do HTTP não muda.", correta: true, explicacao: "HTTP/2 e HTTP/3 otimizam o transporte entre cliente e borda. Um backend lento continua lento." },
       ],
     },
   ]}
