@@ -114,7 +114,7 @@ github.com.         11      IN  A       4.228.31.150
 Como ler:
 
 - **`status: NOERROR`**: o nome existe. Um nome inexistente daria `NXDOMAIN`.
-- **`flags: ... ra`**: quem respondeu é um resolvedor recursivo (*recursion available*). Não aparece `aa` (*authoritative answer*): a resposta veio de cache.
+- **`flags: ... ra`**: quem respondeu é um resolvedor recursivo (*recursion available*). Não aparece `aa` (*authoritative answer*): a resposta não veio do dono da zona, e sim de um intermediário. Isso sozinho não prova que veio de cache; a prova de cache é o TTL diminuindo entre consultas, como no próximo passo.
 - **ANSWER**: `www.github.com` é um `CNAME` para `github.com`, que tem um `A` com o IP. O resolvedor segue o apelido sozinho e devolve os dois.
 - **A segunda coluna é o TTL restante**, em segundos: quanto tempo essa cópia ainda vale no cache de quem respondeu.
 - **`SERVER`**: quem respondeu. `192.168.65.7` é o resolvedor do Docker Desktop, que repassa as consultas para o DNS da sua máquina; no Linux, é outro endereço. O `cat /etc/resolv.conf` mostra qual resolvedor o container usa.
@@ -156,7 +156,7 @@ www.github.com.     3600    IN  CNAME   github.com.
 github.com.         60      IN  A       4.228.31.150
 ```
 
-Agora aparece **`aa`**: resposta autoritativa, sem cache no meio. E os TTLs são os **valores cheios** configurados na zona (3600 e 60). Em migração, é assim que se confere se a mudança já está no autoritativo: se o autoritativo responde o IP novo e o resolvedor responde o antigo, falta só o cache expirar. A lista de NS pode mudar com o tempo; use o que o primeiro comando devolver.
+Agora aparece **`aa`**: resposta autoritativa, dada pelo próprio servidor que guarda a zona. E os TTLs são os **valores cheios** configurados na zona (3600 e 60). Em migração, é assim que se confere se a mudança já está no autoritativo: se o autoritativo responde o IP novo e o resolvedor responde o antigo, falta só o cache expirar. A lista de NS pode mudar com o tempo; use o que o primeiro comando devolver.
 
 ### 4. O DNS interno do Docker
 

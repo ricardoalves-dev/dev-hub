@@ -31,7 +31,7 @@ Faixas como `192.168.x.x`, `10.x.x.x` e `172.16.x.x` a `172.31.x.x` são **priva
 
 ### A porta identifica o processo
 
-O IP leva o pacote até a máquina; a **porta** (um número de 0 a 65535 no cabeçalho TCP ou UDP) diz para qual processo entregar. Algumas são convenção: `80` para HTTP, `443` para HTTPS, `5432` para Postgres, `53` para DNS. Só **um** processo por vez pode escutar numa combinação de endereço, porta e protocolo; o segundo recebe `EADDRINUSE` (“address already in use”).
+O IP leva o pacote até a máquina; a **porta** (um número de 0 a 65535 no cabeçalho TCP ou UDP) diz para qual processo entregar. Algumas são convenção: `80` para HTTP, `443` para HTTPS, `5432` para Postgres, `53` para DNS. Por padrão (sem opções como `SO_REUSEPORT`), só **um** processo por vez escuta numa combinação de endereço, porta e protocolo; o segundo recebe `EADDRINUSE` (“address already in use”). E `0.0.0.0` conta como todos os endereços: no Linux, um processo em `127.0.0.1:3000` e outro em `0.0.0.0:3000` também entram em conflito.
 
 ### O endereço de escuta decide quem alcança o servidor
 
@@ -227,14 +227,15 @@ docker network rm aula-redes
 
 - Num container, a aplicação deve escutar em `0.0.0.0` (ou `::`). Quem limita o acesso é o `-p 127.0.0.1:...` e a rede Docker, não o endereço de escuta.
 - Para falar com outro container, use o **nome** dele na rede, nunca `localhost`.
-- Para falar com algo que roda na sua máquina fora do Docker, use `host.docker.internal`.
+- Para falar com algo que roda na sua máquina fora do Docker, use `host.docker.internal`. Esse nome existe sozinho no Docker Desktop; no Docker Engine do Linux, só com `--add-host host.docker.internal:host-gateway` (ou `extra_hosts` no Compose).
+- A exceção ao “cada container tem a sua loopback” é o `--network host`: o container usa a pilha de rede da máquina, e o `localhost` dele passa a ser o da máquina. No Docker Desktop, a “máquina” é a VM Linux por baixo, então esse modo se comporta de outro jeito; prefira as redes normais.
 
 O [laboratório](../../projeto/) tem chamados em que a primeira pergunta a fazer é exatamente esta: em que endereço e porta o serviço escuta, visto de dentro dele?
 
 ## Resumo
 
 - Um IP identifica uma **interface**, não uma máquina. A loopback (`127.0.0.1`, `::1`, `localhost`) só existe dentro da própria máquina ou container.
-- A **porta** identifica o processo. Só um processo escuta em cada combinação de endereço, porta e protocolo.
+- A **porta** identifica o processo. Por padrão, só um processo escuta em cada combinação de endereço, porta e protocolo, e `0.0.0.0` conflita com qualquer endereço específico na mesma porta.
 - Escutar em `127.0.0.1` aceita só conexões locais; em `0.0.0.0`, de todas as interfaces. `0.0.0.0` é endereço de escuta, não de destino.
 - Cada container tem a própria pilha de rede: o `localhost` dele é ele mesmo. O `-p` entrega o tráfego na `eth0` do container, então o processo precisa escutar em `0.0.0.0`.
 - `ss -ltn` (ou `netstat -an`, `lsof`) responde em que endereço e porta algo escuta, em vez de você adivinhar pela configuração.
@@ -246,7 +247,7 @@ O [laboratório](../../projeto/) tem chamados em que a primeira pergunta a fazer
     "Antes de mexer em firewall, roda um ss -ltn no servidor: se ele só escuta na loopback, ninguém de fora vai conseguir conectar.",
   ]}
   mitos={[
-    { mito: "localhost dentro do container é a minha máquina.", verdade: "Cada container tem a própria loopback. localhost lá dentro é o próprio container; a sua máquina é host.docker.internal." },
+    { mito: "localhost dentro do container é a minha máquina.", verdade: "Cada container tem a própria loopback. localhost lá dentro é o próprio container (a não ser com --network host); a sua máquina é host.docker.internal, que no Linux exige --add-host host.docker.internal:host-gateway." },
     { mito: "Se a porta está publicada com -p, o serviço está acessível.", verdade: "O -p só encaminha o tráfego para a eth0 do container. Se o processo escuta em 127.0.0.1, a conexão chega e ninguém atende." },
     { mito: "Escutar em 0.0.0.0 é inseguro, sempre.", verdade: "Dentro de um container é o necessário. O que expõe o serviço à rede é publicar a porta sem o 127.0.0.1 na frente." },
   ]}
@@ -284,7 +285,7 @@ O [laboratório](../../projeto/) tem chamados em que a primeira pergunta a fazer
       enunciado: "Dois serviços na mesma máquina tentam escutar em 0.0.0.0:3000. O que acontece com o segundo?",
       alternativas: [
         { texto: "Ele divide as conexões com o primeiro, como um balanceador.", explicacao: "Sem configuração especial, o sistema não reparte a porta entre processos diferentes." },
-        { texto: "Ele falha ao iniciar com EADDRINUSE, porque a porta já está ocupada.", correta: true, explicacao: "Só um processo escuta em cada combinação de endereço, porta e protocolo. O segundo recebe “address already in use”." },
+        { texto: "Ele falha ao iniciar com EADDRINUSE, porque a porta já está ocupada.", correta: true, explicacao: "Sem opções como SO_REUSEPORT, só um processo escuta em cada combinação de endereço, porta e protocolo. O segundo recebe “address already in use”." },
         { texto: "Ele assume a porta e o primeiro para de receber conexões.", explicacao: "O sistema não tira a porta de quem já está escutando: quem chega depois é que falha." },
       ],
     },

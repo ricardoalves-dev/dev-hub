@@ -1,6 +1,6 @@
 ---
 titulo: "TCP e UDP: conexão, recusa e timeout"
-resumo: "O handshake do TCP, por que “connection refused” chega na hora e “timed out” demora, o que cada um diz sobre a causa e como o UDP falha em silêncio. Fecha o nível básico."
+resumo: "O handshake do TCP, por que “connection refused” chega na hora e “timed out” demora, o que cada um diz sobre a causa e como o UDP, sem conexão, falha diferente. Fecha o nível básico."
 duracao: "40 min"
 ---
 
@@ -48,7 +48,9 @@ Silêncio quer dizer que o pacote (ou a resposta) se perdeu no caminho. As causa
 - um **firewall** ou *security group* que descarta (*drop*) o pacote sem avisar;
 - um **IP errado** ou que não existe mais, para o qual ninguém responde;
 - um problema de **rota** ou de NAT no caminho;
-- a máquina de destino está desligada ou sobrecarregada a ponto de não responder.
+- a máquina de destino está sobrecarregada a ponto de não responder, ou desligada **em outra rede**, atrás de roteadores.
+
+Uma máquina desligada **na mesma sub-rede** costuma dar outro erro: o cliente pergunta na rede local quem tem aquele IP (o protocolo ARP), ninguém responde e, depois de alguns segundos, o erro é `No route to host` ou `Host is unreachable` (`EHOSTUNREACH`), não timeout.
 
 ### Timeout de conexão × timeout de leitura
 
@@ -63,9 +65,14 @@ Cuidado com a palavra “timeout”: ela aparece em dois momentos. O **timeout d
 
 ### UDP: sem conexão, sem aviso
 
-O **UDP** não tem handshake, nem confirmação, nem retransmissão. O cliente manda um datagrama e segue a vida; se ele se perder, ninguém fica sabendo, a não ser que a aplicação perceba que a resposta não veio. Em troca, não há o custo de abrir conexão, o que serve bem a consultas curtas e a tráfego em tempo real.
+O **UDP** não tem handshake, nem confirmação, nem retransmissão. O cliente manda um datagrama e segue a vida: **enviar nunca falha** por causa do destino. Em troca, não há o custo de abrir conexão, o que serve bem a consultas curtas e a tráfego em tempo real.
 
-Usam UDP: o **DNS** (porta 53; respostas grandes passam para TCP), o **QUIC**, sobre o qual roda o HTTP/3 (assunto do nível médio), jogos, voz e vídeo e o envio de métricas (StatsD, por exemplo). Na prática, “a porta UDP está aberta?” é uma pergunta difícil de responder com certeza: o silêncio pode querer dizer “chegou e ninguém respondeu” ou “se perdeu”.
+O que acontece depois depende do destino:
+
+- **Máquina de pé, porta UDP fechada:** o kernel do destino costuma devolver uma mensagem ICMP *port unreachable*. Um cliente que espera resposta (um socket UDP “conectado”, como o do `dig`) recebe isso como `ECONNREFUSED` e mostra **connection refused**, rápido. Um envio sem resposta esperada (o `nc -u`, um cliente de métricas) nem fica sabendo.
+- **Máquina fora do ar, ou firewall que descarta:** silêncio. Quem espera resposta só descobre pelo próprio timeout.
+
+Usam UDP: o **DNS** (porta 53; respostas grandes passam para TCP), o **QUIC**, sobre o qual roda o HTTP/3 (assunto do nível médio), jogos, voz e vídeo e o envio de métricas (StatsD, por exemplo). Na prática, “a porta UDP está aberta?” é uma pergunta difícil de responder com certeza: o silêncio pode querer dizer “chegou, e o serviço não respondeu” ou “se perdeu”, e um firewall pode descartar o próprio ICMP.
 
 ## A analogia: o interfone
 
@@ -73,7 +80,7 @@ Você aperta o interfone do apartamento 8080. Se o porteiro atende e diz “não
 
 Se ninguém atende, você aperta de novo, espera mais, aperta de novo… e desiste. Pode ser que o interfone esteja mudo, que o endereço esteja errado ou que um segurança na esquina não deixe ninguém chegar até o portão. Você não sabe qual, só sabe que não houve resposta. Isso é o **timeout**.
 
-O UDP é passar um bilhete por baixo da porta: você não fica sabendo se alguém leu.
+O UDP é passar um bilhete por baixo da porta: você não fica sabendo se alguém leu. No máximo, se o apartamento está vazio, o porteiro devolve o bilhete; se o prédio está fechado, nem isso.
 
 ## O diagrama: três destinos para um SYN
 
@@ -189,7 +196,15 @@ curl: (7) Failed to connect to srv:8000 after 0 ms: Could not connect to server
 
 Erro imediato, como na porta vazia (com `curl -v`, a linha anterior diz `Connection refused`). Ou seja: **recusa não prova que o processo caiu**, e timeout não prova que é firewall. Cada um diz o que aconteceu com o pacote, e é daí que a investigação parte.
 
-### 6. UDP: nenhum erro
+### 6. UDP: envio sem erro, recusa por ICMP
+
+No segundo terminal, pare o `tcpdump` com `Ctrl+C` e rode outro, agora capturando UDP e ICMP:
+
+```bash
+docker run --rm -it --network container:srv nicolaka/netshoot:v0.16 tcpdump -l -nn -i eth0 udp or icmp
+```
+
+No primeiro terminal, mande um datagrama para uma porta UDP em que nada escuta:
 
 ```bash
 docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 \
@@ -200,7 +215,40 @@ docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 \
 código de saída: 0
 ```
 
-Nada escuta na porta UDP `9999` e, mesmo assim, o envio “deu certo”: o datagrama saiu, e o UDP não espera confirmação. É por isso que problemas com DNS ou métricas aparecem como **ausência de resposta** (um timeout na aplicação), não como recusa.
+Nada escuta na porta UDP `9999` e, mesmo assim, o envio “deu certo”: o datagrama saiu, e o UDP não espera confirmação. Mas o `tcpdump` mostra que o servidor respondeu:
+
+```text
+01:49:31.450009 IP 172.19.0.3.54049 > 172.19.0.2.9999: UDP, length 3
+01:49:31.450171 IP 172.19.0.2 > 172.19.0.3: ICMP 172.19.0.2 udp port 9999 unreachable, length 39
+```
+
+O `nc` não esperava resposta e ignorou o aviso. Um cliente que espera, como o `dig`, mostra o aviso como recusa. Pergunte ao `srv`, que não é servidor DNS, por um nome:
+
+```bash
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 dig +tries=1 +time=2 @srv exemplo.com
+```
+
+```text
+;; communications error to 172.19.0.2#53: connection refused
+...
+;; no servers could be reached
+```
+
+A resposta veio na hora: o ICMP *port unreachable* para a porta `53` aparece no `tcpdump`. Agora descarte todo UDP que chega ao `srv` e repita:
+
+```bash
+docker exec srv iptables -A INPUT -p udp -j DROP
+docker run --rm --network aula-tcp nicolaka/netshoot:v0.16 dig +tries=1 +time=2 @srv exemplo.com
+docker exec srv iptables -F INPUT
+```
+
+```text
+;; communications error to 172.19.0.2#53: timed out
+...
+;; no servers could be reached
+```
+
+O mesmo `dig`, agora depois de 2 segundos e com `timed out`: no `tcpdump`, a consulta chega e nada volta. A lógica é a mesma do TCP, com uma diferença: no UDP, só descobre o problema quem espera uma resposta.
 
 ### 7. Limpe
 
@@ -219,7 +267,7 @@ O [laboratório](../../projeto/) tem chamados que começam justamente com uma de
 - **Connection refused**: chegou um RST, na hora. O pacote alcançou uma máquina, mas ninguém escuta naquele endereço e porta (ou um firewall rejeitou).
 - **Timed out**: nenhuma resposta. O pacote se perdeu: firewall que descarta, IP errado, rota, máquina fora do ar.
 - Timeout de **conexão** aponta para a rede; timeout de **leitura** aponta para um servidor lento com a conexão já aberta.
-- O **UDP** não tem conexão nem confirmação: enviar nunca falha, e o problema aparece como resposta que não veio.
+- O **UDP** não tem conexão nem confirmação: enviar nunca falha. Porta fechada numa máquina de pé costuma voltar como ICMP *port unreachable* (o `dig` mostra “connection refused”); máquina fora do ar ou firewall que descarta dão silêncio e timeout.
 
 ## Retrospectiva do nível básico
 
@@ -256,21 +304,21 @@ O [laboratório](../../projeto/) tem chamados que começam justamente com uma de
       alternativas: [
         { texto: "Um firewall novo está descartando os pacotes para o estoque.", explicacao: "Pacotes descartados não geram resposta, e o cliente esperaria até o timeout. Uma recusa imediata é uma resposta." },
         { texto: "O serviço de estoque está lento e não respondeu a tempo.", explicacao: "Lentidão daria timeout de leitura, depois de a conexão abrir. Aqui a conexão nem abriu." },
-        { texto: "Nada escuta na porta de destino daquele host: o serviço não subiu, mudou de porta ou escuta em outra interface.", correta: true, explicacao: "A recusa imediata é o RST do kernel do destino: o pacote chegou, mas não há processo escutando naquele endereço e porta." },
+        { texto: "Nada escuta naquele endereço e porta do destino.", correta: true, explicacao: "A recusa imediata é o RST do kernel do destino: o pacote chegou, mas ninguém escuta ali. O serviço pode não ter subido, ter mudado de porta ou escutar em outra interface." },
       ],
     },
     {
       enunciado: "O curl --connect-timeout 5 para um banco termina com (28) Connection timed out. O que isso prova?",
       alternativas: [
-        { texto: "Que o SYN não teve resposta nenhuma em 5 segundos; o pacote ou a resposta se perdeu no caminho.", correta: true, explicacao: "Timeout de conexão é silêncio. As causas típicas são firewall que descarta, IP errado e problema de rota." },
-        { texto: "Que o banco está escutando, mas a consulta está lenta.", explicacao: "Uma consulta lenta só acontece com a conexão aberta. O --connect-timeout mede só a abertura." },
+        { texto: "Que a abertura da conexão não teve resposta em 5 s.", correta: true, explicacao: "Timeout de conexão é silêncio. As causas típicas são firewall que descarta, IP errado e problema de rota." },
+        { texto: "Que o banco está escutando e aceitou a conexão, mas a consulta demorou mais que os 5 segundos do limite.", explicacao: "Uma consulta lenta só acontece com a conexão aberta. O --connect-timeout mede só a abertura." },
         { texto: "Que o processo do banco caiu.", explicacao: "Com a máquina de pé e o processo caído, o kernel responderia RST: seria recusa, não timeout." },
       ],
     },
     {
       enunciado: "No tcpdump do servidor você vê o mesmo SYN chegar três vezes, com 1 s e depois 2 s de intervalo, e nenhum pacote saindo. O processo aparece no ss -ltn escutando em 0.0.0.0:8000. O que está acontecendo?",
       alternativas: [
-        { texto: "O processo está ocupado e vai aceitar a conexão quando terminar o trabalho atual.", explicacao: "Quem responde o SYN é o kernel, não o processo. Mesmo com a aplicação ocupada, haveria SYN-ACK." },
+        { texto: "O processo está ocupado e vai aceitar a conexão quando terminar o trabalho atual.", explicacao: "Quem responde o SYN é o kernel, não o processo: com a aplicação ocupada, ainda haveria SYN-ACK. A exceção é a fila de conexões pendentes lotada, que também descarta SYNs; com o ss mostrando o socket ocioso, firewall é a hipótese mais forte." },
         { texto: "Algo entre a interface e o processo (um firewall local) descarta os pacotes.", correta: true, explicacao: "O tcpdump vê os pacotes chegando na interface, mas o kernel não responde nem com SYN-ACK nem com RST: eles são descartados antes de chegar ao socket." },
         { texto: "O cliente está mandando para a porta errada.", explicacao: "Uma porta sem ninguém escutando geraria RST na hora. E os SYNs estão chegando na 8000, onde há escuta." },
       ],
@@ -279,8 +327,8 @@ O [laboratório](../../projeto/) tem chamados que começam justamente com uma de
       enunciado: "Um script envia métricas por UDP para um coletor que está fora do ar e não registra erro nenhum. Por quê?",
       alternativas: [
         { texto: "Porque o sistema operacional guarda os datagramas e os reenvia quando o coletor voltar.", explicacao: "O UDP não guarda nem retransmite. O que se perde, se perde." },
-        { texto: "Porque o UDP só reporta erros depois de três tentativas.", explicacao: "O UDP não tem tentativas: não existe confirmação para esperar." },
-        { texto: "Porque o UDP não tem conexão nem confirmação: o envio termina quando o datagrama sai da máquina.", correta: true, explicacao: "Por isso falhas em UDP aparecem como resposta que não veio, e não como erro de envio." },
+        { texto: "Porque o UDP só reporta erros depois de três tentativas sem confirmação, e o script termina antes disso.", explicacao: "O UDP não tem tentativas nem confirmação para esperar." },
+        { texto: "Porque, no UDP, o envio termina quando o datagrama sai da máquina.", correta: true, explicacao: "Não há conexão nem confirmação. Com o coletor fora do ar, não volta nem o ICMP de porta fechada; quem quiser saber precisa esperar uma resposta da aplicação." },
       ],
     },
   ]}
