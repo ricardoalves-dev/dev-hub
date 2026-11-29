@@ -24,6 +24,8 @@ Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e po
 
 Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço assim, copie-o para um arquivo local com `docker compose cp <serviço>:<caminho> ./copia.txt` e abra o `copia.txt`.
 
+No Git Bash do Windows, caminhos absolutos (que começam com `/`) usados em comandos são reescritos antes de chegar ao contêiner; nesse caso, prefixe o comando com `MSYS_NO_PATHCONV=1`.
+
 Para derrubar tudo ao final: `docker compose down`.
 
 ## Ajustes que você pode fazer no correcao.yaml

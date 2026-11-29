@@ -6,8 +6,6 @@
 
 O esperado: `curl --cacert /lab/ca.crt https://api.interno.lab/health`, a partir do `ferramentas`, devolve `200`, sem usar `-k`.
 
-No Git Bash do Windows, caminhos que começam com `/` são reescritos antes de chegar ao contêiner; nesse caso prefixe o comando com `MSYS_NO_PATHCONV=1`.
-
 ## Como subir
 
 Nesta pasta (`cenarios/etapa-7`):
@@ -25,6 +23,8 @@ docker compose exec ferramentas bash
 Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e porta um serviço está escutando, rode o comando dentro dele (`docker compose exec <serviço> ...`), não no seu computador.
 
 Algumas imagens não têm shell. Para ler um arquivo de dentro de um serviço assim, copie-o para um arquivo local com `docker compose cp <serviço>:<caminho> ./copia.txt` e abra o `copia.txt`.
+
+No Git Bash do Windows, caminhos absolutos (que começam com `/`) usados em comandos são reescritos antes de chegar ao contêiner; nesse caso, prefixe o comando com `MSYS_NO_PATHCONV=1`.
 
 Para derrubar tudo ao final: `docker compose down`.
 
