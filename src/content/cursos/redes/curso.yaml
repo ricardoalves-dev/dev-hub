@@ -1,0 +1,13 @@
+titulo: "Redes e protocolos para devs"
+icone: "🌐"
+cor: "#0E9F6E"
+resumo: "Entenda o caminho de uma requisição, do nome ao pacote, e diagnostique com ferramentas reais o que está por trás de “connection refused”, timeout, erro de certificado, CORS e 502."
+esforco: "≈ 12 h"
+docOficial:
+  titulo: "MDN: HTTP"
+  url: "https://developer.mozilla.org/pt-BR/docs/Web/HTTP"
+prerequisitos:
+  cursos:
+    - docker
+  conhecimentos:
+    - "Usar o terminal no dia a dia"

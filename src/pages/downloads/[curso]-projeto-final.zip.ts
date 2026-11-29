@@ -1,6 +1,7 @@
 // Gera no build /dev-hub/downloads/<curso>-projeto-final.zip para cada pasta em projetos/
 // que tenha README.md (mesmo critério da página do projeto: temProjeto).
-// O zip contém a pasta <curso>-projeto-final/ com README.md, CLAUDE.md e .claude/.
+// O zip contém a pasta <curso>-projeto-final/ com tudo o que está em projetos/<curso>/: README.md,
+// CLAUDE.md, .claude/ e, nos projetos em formato de laboratório, cenarios/ e diagnosticos/.
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import type { APIRoute, GetStaticPaths } from "astro";

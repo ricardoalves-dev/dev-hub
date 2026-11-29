@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Tarefas</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    .erro { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h1>Tarefas</h1>
+  <ul id="lista"></ul>
+  <p id="aviso"></p>
+  <script>
+    fetch('http://localhost:8080/tarefas', { headers: { 'X-Requisicao': 'front' } })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (tarefas) {
+        var lista = document.getElementById('lista');
+        tarefas.forEach(function (t) {
+          var li = document.createElement('li');
+          li.textContent = (t.concluida ? '[x] ' : '[ ] ') + t.titulo;
+          lista.appendChild(li);
+        });
+      })
+      .catch(function (e) {
+        var aviso = document.getElementById('aviso');
+        aviso.className = 'erro';
+        aviso.textContent = 'Não foi possível carregar as tarefas (' + e.message + ').';
+      });
+  </script>
+</body>
+</html>

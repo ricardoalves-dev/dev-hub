@@ -1,0 +1,39 @@
+---
+interface Props {
+  frases: string[];
+  mitos?: { mito: string; verdade: string }[];
+}
+const { frases, mitos = [] } = Astro.props;
+if (!Array.isArray(frases) || frases.length < 2 || frases.length > 4) {
+  throw new Error(`<NaReuniao>: "frases" deve ter de 2 a 4 itens (recebeu ${Array.isArray(frases) ? frases.length : "valor inválido"}).`);
+}
+if (!Array.isArray(mitos) || mitos.length > 3) {
+  throw new Error(`<NaReuniao>: "mitos" deve ter no máximo 3 itens (recebeu ${Array.isArray(mitos) ? mitos.length : "valor inválido"}).`);
+}
+---
+
+<aside class="na-reuniao" role="note">
+  <p class="na-reuniao-titulo">🗣️ Como dizer isso numa reunião</p>
+  <ul class="na-reuniao-frases">
+    {frases.map((f) => <li>{f}</li>)}
+  </ul>
+  {mitos.length > 0 && (
+    <dl class="na-reuniao-mitos">
+      {mitos.map((m) => (
+        <>
+          <dt>Mito: {m.mito}</dt>
+          <dd>Verdade: {m.verdade}</dd>
+        </>
+      ))}
+    </dl>
+  )}
+</aside>
+
+<style>
+  .na-reuniao { --cor: var(--accent); margin: 1.5rem 0; padding: 0.9rem 1.1rem; border: 1px solid var(--border); border-left: 4px solid var(--cor); border-radius: 10px; background: var(--surface); }
+  .na-reuniao-titulo { margin: 0 0 0.35rem; font-weight: 700; color: var(--cor); }
+  .na-reuniao-frases { margin: 0; padding-left: 1.2rem; }
+  .na-reuniao-mitos { margin: 0.8rem 0 0; }
+  .na-reuniao-mitos dt { font-weight: 600; }
+  .na-reuniao-mitos dd { margin: 0 0 0.5rem 1rem; }
+</style>

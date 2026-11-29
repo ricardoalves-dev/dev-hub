@@ -1,0 +1,218 @@
+---
+titulo: "Camadas: do clique ao pacote"
+resumo: "A diferença entre HTTP, HTTPS, TCP e IP, o que é encapsulamento, o vocabulário L4 × L7 e como o curl -v mostra cada camada trabalhando."
+duracao: "35 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: quatro siglas na mesma frase
+
+“O load balancer é L4, então ele não vê o HTTP.” “Migramos para HTTPS, mas o TCP continua o mesmo.” “O IP está certo, o problema é a porta.” Frases assim aparecem em toda reunião de arquitetura e em todo incidente, e quem não sabe como HTTP, HTTPS, TCP e IP se encaixam acaba concordando sem entender, ou investigando no lugar errado.
+
+A confusão vem de tratar as quatro siglas como alternativas (“usamos HTTP ou TCP?”), quando na verdade elas trabalham **empilhadas**, ao mesmo tempo, em toda requisição.
+
+## O conceito: cada camada resolve um problema
+
+Mandar um JSON de um computador para outro envolve problemas bem diferentes, e cada um é resolvido por uma camada que não precisa saber dos detalhes das outras:
+
+| Camada | Protocolos | Problema que resolve | Endereça com |
+|---|---|---|---|
+| Aplicação | HTTP, DNS, SMTP, o protocolo do Postgres | O que a mensagem significa: método, caminho, headers, corpo | URL, nome do host |
+| (Segurança) | TLS | Cifrar e autenticar o que a aplicação manda | Certificado com o nome do host |
+| Transporte | TCP, UDP | Levar bytes de **um processo** a outro, em ordem e sem perda (TCP) | Porta |
+| Rede (internet) | IP | Levar pacotes de **uma máquina** a outra, atravessando roteadores | Endereço IP |
+| Enlace | Ethernet, Wi-Fi | Levar quadros até o próximo equipamento da mesma rede física | Endereço MAC |
+
+Esse é o modelo **TCP/IP**, o que de fato roda na internet. Você também vai ouvir falar do modelo **OSI**, com sete camadas. Ele quase não é usado como implementação, mas deixou o vocabulário: **L3** é a camada de rede (IP), **L4** é a de transporte (TCP/UDP) e **L7** é a de aplicação (HTTP). Um load balancer “L4” distribui conexões TCP sem ler o HTTP; um “L7” lê o HTTP e pode decidir pelo caminho ou por um header.
+
+### Onde entra o HTTPS
+
+HTTPS **não** é um protocolo diferente do HTTP. É o mesmo HTTP, com os mesmos métodos, status e headers, só que transportado dentro de uma conexão **TLS**, que por sua vez roda sobre TCP. A diferença prática:
+
+| | HTTP | HTTPS |
+|---|---|---|
+| Porta padrão | 80 | 443 |
+| Pilha | HTTP → TCP → IP | HTTP → TLS → TCP → IP |
+| Quem está no caminho vê | Tudo: URL, headers, corpo, senhas | O IP e a porta de destino e o nome do site (SNI); o resto vai cifrado |
+| Etapa extra antes da requisição | Nenhuma | O handshake TLS, com a verificação do certificado |
+
+Os detalhes de TLS e certificados são assunto do nível médio. Por ora, basta o encaixe: o TLS é uma camada intermediária entre a aplicação e o transporte.
+
+## A analogia: carta dentro de envelopes
+
+Você escreve uma carta (o HTTP: “GET /pedidos”). Coloca num envelope lacrado que só o destinatário abre (o TLS). Esse envelope vai dentro de outro, com o número do apartamento (a porta TCP). E esse vai num malote com o endereço do prédio (o IP), que os correios levam de agência em agência (os roteadores), sem nunca abrir os envelopes de dentro.
+
+Cada etapa do caminho só lê o envelope que lhe interessa. O carteiro não sabe o que a carta diz, e quem escreveu a carta não precisa saber por quais agências ela passou.
+
+## O diagrama: encapsulamento
+
+```text
+ camada          o que sai dela (cada uma põe o seu cabeçalho à esquerda)
+
+ HTTP                                         [ GET /pedidos ... ]
+ TLS                                    [TLS | GET /pedidos ... (cifrado)]
+ TCP                      [TCP 51234→443 | TLS | ...                     ]
+ IP     [IP 172.17.0.2→172.66.147.243 | TCP | TLS | ...                  ]
+ Enlace [MAC→MAC | IP | TCP | TLS | ...                                  ]
+            │
+            ▼  cabo, Wi-Fi, roteadores (que só leem até o cabeçalho IP)
+            │
+ do outro lado, cada camada tira o seu cabeçalho e entrega o resto para cima
+```
+
+Cada camada trata o que vem de cima como “dados” e só adiciona o próprio cabeçalho. Por isso dá para trocar uma camada sem mexer nas outras: o mesmo HTTP roda sobre TCP com ou sem TLS, e o mesmo TCP roda sobre Wi-Fi ou cabo.
+
+A ordem também vale na hora de conectar: antes do primeiro byte de HTTP, o cliente resolve o nome (DNS), abre a conexão TCP e, no HTTPS, faz o handshake TLS. Se qualquer uma dessas etapas falha, o seu código nunca chega a mandar a requisição.
+
+## Na prática: vendo as camadas com `curl -v`
+
+Abra o kit de ferramentas:
+
+```bash
+docker run --rm -it nicolaka/netshoot:v0.16
+```
+
+### 1. HTTP puro
+
+```bash
+curl -sv -o /dev/null http://example.com
+```
+
+Saída resumida (IPs, portas e datas variam):
+
+```text
+* Host example.com:80 was resolved.
+* IPv4: 172.66.147.243, 104.20.23.154
+*   Trying 172.66.147.243:80...
+* Established connection to example.com (172.66.147.243 port 80) from 172.17.0.2 port 39646
+> GET / HTTP/1.1
+> Host: example.com
+> User-Agent: curl/8.21.0
+> Accept: */*
+>
+< HTTP/1.1 200 OK
+< Content-Type: text/html; charset=utf-8
+< Server: cloudflare
+```
+
+Leia de cima para baixo e você vê as camadas em ordem:
+
+- `was resolved` e `IPv4: ...`: o **DNS** (aplicação) transformou o nome em IPs.
+- `Trying 172.66.147.243:80` e `Established connection`: o **TCP** abriu uma conexão entre a porta `39646` do container e a porta `80` do servidor, por cima do **IP**.
+- As linhas com `>` são o **HTTP** que o curl enviou; as com `<` são a resposta.
+
+### 2. O mesmo pedido em HTTPS
+
+```bash
+curl -sv --http1.1 -o /dev/null https://example.com
+```
+
+O `--http1.1` só deixa a requisição legível na saída (com HTTP/2 o curl mostra os headers num formato diferente). Saída resumida:
+
+```text
+*   Trying 172.66.147.243:443...
+* TLSv1.3 (OUT), TLS handshake, Client hello (1):
+* TLSv1.3 (IN), TLS handshake, Server hello (2):
+* TLSv1.3 (IN), TLS handshake, Certificate (11):
+* TLSv1.3 (OUT), TLS handshake, Finished (20):
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / ...
+* Server certificate:
+*   subject: CN=example.com
+*   subjectAltName: "example.com" matches cert's "example.com"
+* Established connection to example.com (172.66.147.243 port 443) from 172.17.0.2 port 43626
+> GET / HTTP/1.1
+> Host: example.com
+< HTTP/1.1 200 OK
+```
+
+Entre o `Trying` e o `GET` apareceu um bloco novo: o **handshake TLS**, em que o servidor apresenta o certificado e o curl confere se ele vale para `example.com`. A conexão TCP abriu logo depois do `Trying` (sem ela, o `Client hello` não teria como sair); esta versão do curl só imprime o `Established connection` quando o TLS também termina. Depois disso, a requisição HTTP é **idêntica** à anterior. É esse o sentido de “HTTPS é HTTP sobre TLS”.
+
+Se o certificado for inválido, a saída para no meio do bloco TLS, com uma linha como `SSL certificate OpenSSL verify result: certificate has expired (10)`, e nenhuma linha `>` aparece: o HTTP nunca foi enviado.
+
+### 3. Quanto tempo cada camada levou
+
+O `-w` do curl imprime variáveis medidas durante a requisição. Os tempos são acumulados desde o início:
+
+```bash
+curl -s -o /dev/null -w "dns:  %{time_namelookup}s\ntcp:  %{time_connect}s\ntls:  %{time_appconnect}s\nhttp: %{time_starttransfer}s\nip:   %{remote_ip}:%{remote_port}\n" https://example.com
+```
+
+```text
+dns:  0.003443s
+tcp:  0.012374s
+tls:  0.028687s
+http: 0.042400s
+ip:   172.66.147.243:443
+```
+
+Os números variam a cada execução e de rede para rede. Lidos como etapas: o DNS levou 3 ms, a conexão TCP ficou pronta aos 12 ms, o TLS aos 29 ms e o primeiro byte da resposta chegou aos 42 ms. Com `http://` no lugar de `https://`, o `tls` sai `0.000000s`: não houve TLS.
+
+Esse comando é um bom primeiro passo quando alguém diz “a API está lenta”: ele separa a lentidão de rede (DNS, TCP, TLS) do tempo que o servidor levou para responder.
+
+<Callout tipo="dica">
+Guarde o formato do `-w` num arquivo e use `curl -w "@formato.txt"`. Ele funciona igual no `curl` do Windows, do macOS e do Linux, então o mesmo diagnóstico roda fora do container.
+</Callout>
+
+Digite `exit` para sair do kit.
+
+## Resumo
+
+- HTTP, TLS, TCP e IP não são alternativas: trabalham empilhados, cada um resolvendo um problema.
+- O **IP** leva pacotes entre máquinas; o **TCP** leva bytes entre processos, identificados por portas; o **HTTP** diz o que a mensagem significa.
+- **HTTPS é HTTP sobre TLS**: a requisição é a mesma, com um handshake e cifragem entre o HTTP e o TCP.
+- L3 = IP, L4 = TCP/UDP, L7 = HTTP. Um equipamento L4 vê portas; um L7 vê URL e headers.
+- `curl -v` mostra as etapas em ordem (DNS, TCP, TLS, HTTP), e `curl -w` mede o tempo de cada uma.
+
+<NaReuniao
+  frases={[
+    "O handshake TLS completa e o servidor responde 200, então rede e certificado estão bem; a lentidão está no tempo até o primeiro byte, que é da aplicação.",
+    "Esse balanceador é L4: ele encaminha conexões TCP e não enxerga path nem header, então não dá para rotear por URL nele.",
+    "Trocar para HTTPS não muda a API: as rotas, os status e os headers continuam os mesmos, só passam cifrados.",
+  ]}
+  mitos={[
+    { mito: "HTTPS é um protocolo diferente do HTTP.", verdade: "É o mesmo HTTP transportado dentro de uma conexão TLS, sobre TCP. Métodos, status e headers não mudam." },
+    { mito: "Com HTTPS, ninguém no caminho sabe a que site eu estou me conectando.", verdade: "O IP de destino, a porta e, em geral, o nome do site (SNI) continuam visíveis; o que fica cifrado é a URL, os headers e o corpo." },
+  ]}
+/>
+
+<Quiz
+  id="redes/basico/camadas"
+  perguntas={[
+    {
+      enunciado: "Qual frase descreve corretamente a relação entre HTTPS, TLS e TCP?",
+      alternativas: [
+        { texto: "HTTPS é um protocolo de transporte que substitui o TCP por uma versão cifrada.", explicacao: "O HTTPS continua usando TCP. O que ele acrescenta é uma camada TLS entre o HTTP e o TCP." },
+        { texto: "HTTPS é o HTTP enviado dentro de uma conexão TLS, que roda sobre TCP.", correta: true, explicacao: "A pilha é HTTP → TLS → TCP → IP. A requisição HTTP é a mesma; ela só passa cifrada." },
+        { texto: "HTTPS é uma versão do HTTP com métodos e status próprios, pensada para dados sensíveis.", explicacao: "Métodos, status e headers são exatamente os do HTTP. A diferença está no transporte, não na linguagem." },
+      ],
+    },
+    {
+      enunciado: "Um curl -v para https://api.exemplo.com mostra Trying 203.0.113.10:443, algumas linhas de TLS handshake vindas do servidor e termina com erro, sem nenhuma linha começando com >. Em que etapa o problema está?",
+      alternativas: [
+        { texto: "No DNS, porque o nome não foi resolvido.", explicacao: "Se apareceu Trying com um IP, o nome já tinha sido resolvido." },
+        { texto: "Na aplicação, que recebeu o GET e não respondeu.", explicacao: "As linhas com > são a requisição enviada. Sem elas, o GET nem chegou a sair." },
+        { texto: "No roteamento IP até o servidor.", explicacao: "O servidor respondeu ao handshake, então os pacotes estão indo e voltando." },
+        { texto: "No handshake TLS, que acontece entre a conexão TCP e o envio do HTTP.", correta: true, explicacao: "No HTTPS, depois do TCP vem o TLS. Se ele falha (certificado, versão, cifra), o HTTP nunca é enviado." },
+      ],
+    },
+    {
+      enunciado: "O time de infra diz que o balanceador é L4. O que isso significa para a sua API?",
+      alternativas: [
+        { texto: "Ele distribui conexões TCP por IP e porta, sem ler URL nem headers HTTP.", correta: true, explicacao: "L4 é a camada de transporte. Regras por caminho, header ou cookie exigem um balanceador L7." },
+        { texto: "Ele só funciona com HTTP/1.1, não com HTTP/2.", explicacao: "Um L4 nem olha qual é a versão do HTTP: ele repassa os bytes da conexão." },
+        { texto: "Ele decide o destino pelo caminho da URL, como /api ou /admin.", explicacao: "Ler o caminho é trabalho de camada 7 (aplicação). Um L4 não abre o HTTP." },
+      ],
+    },
+    {
+      enunciado: "O curl -w mostra dns 0,004 s, tcp 0,015 s, tls 0,031 s e primeiro byte 2,8 s. Onde está a lentidão?",
+      alternativas: [
+        { texto: "No DNS, que deveria responder em microssegundos.", explicacao: "4 ms para resolver um nome é normal. O grosso do tempo veio depois." },
+        { texto: "No handshake TLS, que pesa em toda conexão HTTPS.", explicacao: "O TLS terminou aos 31 ms. A espera começou depois dele." },
+        { texto: "No servidor, entre receber a requisição e mandar o primeiro byte.", correta: true, explicacao: "Os tempos são acumulados: a rede ficou pronta aos 31 ms, e os outros 2,77 s foram de processamento antes da resposta." },
+      ],
+    },
+  ]}
+/>

@@ -1,0 +1,5 @@
+interno.lab:53 {
+    file /etc/coredns/interno.lab.db
+    log
+    errors
+}

@@ -1,0 +1,371 @@
+---
+titulo: "Firewall, NAT e redes privadas"
+resumo: "IP privado × público, o que o NAT faz com cada conexão (e a tabela que ele guarda), por que de fora não se alcança a máquina de dentro, firewall com e sem estado e por que um ping sem resposta não prova que o servidor caiu. Com um roteador com NAT e firewall montado em containers."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “nem ping responde, o servidor caiu”
+
+Três frases do mesmo dia:
+
+- “O servidor novo está fora do ar: dei ping e não responde.” A aplicação nele estava atendendo normalmente.
+- “Abri a porta 8080 no firewall da VM e o parceiro continua sem acessar.” Ninguém olhou o *security group* da nuvem, que fica antes da VM.
+- “Passa o IP da sua máquina que eu chamo a sua API daqui.” O IP era `192.168.0.15`, e o colega estava em outra casa.
+
+As três vêm do mesmo buraco: imaginar a rede como um fio direto entre duas máquinas. No caminho real há endereços que só valem dentro de uma rede, equipamentos que reescrevem endereços no meio do caminho e filtros que deixam passar uma coisa e barram outra. Esta aula mostra cada peça funcionando, com um roteador de verdade montado em containers.
+
+## O conceito: endereços, tradução e filtro
+
+### IP privado, IP público
+
+Na [aula de IP e portas](../../basico/ip-portas-localhost/) você viu que algumas faixas são **privadas**. As três primeiras da tabela estão reservadas na RFC 1918; a quarta é o espaço compartilhado do CGNAT, reservado na RFC 6598. Nenhum roteador da internet pública encaminha essas faixas:
+
+| Faixa | Onde você encontra |
+|---|---|
+| `10.0.0.0/8` | Redes corporativas, VPCs de nuvem |
+| `172.16.0.0/12` (de `172.16` a `172.31`) | Redes do Docker (`172.17.0.0/16` é a bridge padrão) |
+| `192.168.0.0/16` | Roteadores domésticos |
+| `100.64.0.0/10` | **CGNAT** (RFC 6598): a rede da operadora, entre o seu roteador e a internet |
+
+E duas faixas especiais: `127.0.0.0/8`, o loopback, e `169.254.0.0/16`, o *link-local*, que só vale no próprio enlace. É nela que mora o `169.254.169.254`, o serviço de metadados das máquinas na nuvem.
+
+Um **IP público** é roteável na internet e único no mundo naquele momento. Você não tem um por máquina: a sua casa, o escritório ou uma VPC inteira saem para a internet por poucos IPs públicos, às vezes um só. Como milhares de máquinas com IP privado conversam com a internet por um único IP público? Pelo NAT.
+
+### NAT: reescrever endereços no caminho
+
+**NAT** (*Network Address Translation*) é o roteador reescrever o endereço de um pacote ao encaminhá-lo. Existem dois sentidos:
+
+- **NAT de origem** (SNAT; no Linux, `MASQUERADE` quando usa o IP da própria interface): na **saída**, o roteador troca o IP de origem privado pelo seu IP público. O servidor na internet vê a conexão vindo do roteador e responde para ele. Como muitas máquinas compartilham o mesmo IP, o roteador também troca a **porta de origem** quando precisa, para distinguir uma conexão da outra. Isso é o **PAT** (*port address translation*, ou NAPT), e é o que o seu roteador doméstico faz.
+- **NAT de destino** (DNAT, ou **redirecionamento de porta**): na **entrada**, o roteador troca o destino. Uma conexão para `IP-público:8080` vira uma conexão para `10.10.0.20:8000`, uma máquina de dentro. O `docker run -p 8080:80` do curso de Docker é exatamente isso: uma regra de DNAT do IP da sua máquina para o IP do container. Um *service* do Kubernetes e o *port forwarding* do roteador de casa também.
+
+Para desfazer a tradução na volta, o roteador guarda cada conexão numa tabela de estado, o **conntrack** no Linux: “a conexão de `10.10.0.20:35344` para o servidor saiu como `198.51.100.2:35344`; o que voltar para lá é dela”. Duas consequências práticas:
+
+- **De fora, não se chega à máquina de dentro.** Uma conexão que **começa** na internet não tem entrada na tabela, e o roteador não sabe para qual das máquinas privadas mandar. Sem uma regra de DNAT, ela morre no roteador. É por isso que o colega não alcança o seu `192.168.0.15`: esse endereço não existe fora da sua rede, e o IP público é do roteador, não da sua máquina.
+- **Conexões ociosas expiram.** A entrada na tabela tem prazo. Uma conexão TCP parada por muito tempo (um pool de conexões com o banco, um WebSocket sem mensagens) pode ter a entrada apagada num NAT do caminho; o próximo pacote não é reconhecido, e a conexão trava ou leva um reset. É por isso que pools de conexão têm *keep-alive* e tempo máximo de ociosidade.
+
+Atrás de **CGNAT**, há dois NATs em sequência: o do seu roteador e o da operadora. O IP que o seu roteador mostra como “IP da internet” está em `100.64.0.0/10`, e não adianta abrir porta no roteador: a conexão de fora morre no NAT da operadora, que você não controla.
+
+### Firewall: filtro com e sem estado
+
+Um **firewall** decide, pacote a pacote, se deixa passar. Ele existe em vários lugares do caminho, e todos precisam concordar: o firewall do sistema da máquina (`iptables`/`nftables` no Linux, o Firewall do Windows), o *security group* da nuvem, o firewall de rede da empresa e, na saída, o proxy ou firewall corporativo que controla o que pode ir para a internet.
+
+A diferença que mais importa é o **estado**:
+
+- Um firewall **com estado** (*stateful*) usa a mesma tabela de conexões do NAT. Você escreve “deixe sair conexões novas” e ele deixa **voltar** as respostas sozinho, porque reconhece que pertencem a uma conexão que já saiu (`ESTABLISHED`). Os *security groups* da AWS e do Azure e quase todo firewall de host funcionam assim.
+- Um firewall **sem estado** (*stateless*) olha cada pacote isolado. Liberar a saída para a porta 443 não basta: é preciso liberar também a volta, que chega numa **porta efêmera** alta do cliente. As *network ACLs* da AWS funcionam assim, e esquecer a regra de volta dá timeout.
+
+O que o firewall faz com o que barra muda o sintoma: **descartar** (`DROP`) dá timeout; **rejeitar** (`REJECT`) dá recusa imediata. Você provocou os dois na [aula de TCP e UDP](../../basico/tcp-udp/).
+
+### O ping não é teste de “está no ar”
+
+O `ping` manda um ICMP *echo request* e espera um *echo reply*. Ele **não toca em nenhuma porta TCP**: não diz nada sobre a sua aplicação. E muita gente bloqueia ICMP: o Firewall do Windows bloqueia o *echo* por padrão, e *security groups* de nuvem não o liberam a menos que alguém crie a regra. Então:
+
+- **ping sem resposta não prova que o servidor caiu**: pode ser só o ICMP filtrado;
+- **ping com resposta não prova que a aplicação está acessível**: a porta dela pode estar filtrada, ou nada escutar nela.
+
+O teste de “a aplicação está acessível daqui?” é abrir uma conexão na porta dela: `nc -zv host porta`, ou um `curl` no endpoint. E bloquear **todo** ICMP tem um custo escondido: uma das mensagens ICMP (*fragmentation needed*) é a que avisa que um pacote é grande demais para algum trecho do caminho. Sem ela, conexões abrem, pacotes pequenos passam e transferências grandes travam. Bloquear o *echo* é comum; bloquear tudo é pedir problema.
+
+## A analogia: a portaria do condomínio
+
+Os apartamentos têm números internos (`101`, `102`): é o IP privado. De fora, o endereço é um só, o do condomínio: é o IP público. Quando um morador manda uma carta, o porteiro troca o remetente “apto 101” por “Condomínio, Rua X, 100” e anota no caderno quem mandou o quê. Quando chega a resposta, ele confere o caderno e entrega no 101. Isso é NAT com conntrack.
+
+Um estranho que chega com uma carta “para o morador de algum apartamento” sem resposta a nada não está no caderno: o porteiro não tem para quem entregar. A não ser que o condomínio tenha uma regra (“encomendas para a loja vão para o apto 8”): isso é o redirecionamento de porta.
+
+E o porteiro também é o firewall com estado: ele deixa entrar o entregador que está trazendo algo que um morador pediu, porque está no caderno, e barra quem aparece sem ter sido chamado. Um porteiro sem estado precisaria de uma lista fixa de quem pode entrar, sem caderno nenhum.
+
+## O diagrama: uma conexão atravessando o NAT
+
+```text
+ rede privada (aula-casa)          roteador                   "internet" (aula-internet)
+ 10.10.0.0/24                  eth0 10.10.0.2                198.51.100.0/24
+                               eth1 198.51.100.2
+
+ notebook 10.10.0.20                                          site 198.51.100.10
+     │  src 10.10.0.20:35344                                      │
+     │  dst 198.51.100.10:80                                      │
+     └────────────────▶  SNAT: troca a origem    ────────────────▶│
+                         src 198.51.100.2:35344                   │
+                         anota no conntrack                       │
+     ◀────────────────   desfaz a tradução       ◀────────────────┘
+                         dst 10.10.0.20:35344         dst 198.51.100.2:35344
+
+ conexão que começa no site:
+     site → 10.10.0.20              ✗ "Network unreachable": a internet não roteia IP privado
+     site → 198.51.100.2:8080       ✗ nada no conntrack, nenhuma regra: recusada
+     com DNAT 8080 → 10.10.0.20:8000  ✓ entra, se o firewall deixar
+```
+
+## Na prática: um roteador com NAT e firewall em containers
+
+### 1. O seu IP privado e o seu IP público
+
+Abra o kit e compare o endereço do container com o endereço com que ele aparece na internet:
+
+```bash
+docker run --rm nicolaka/netshoot:v0.16 sh -c 'ip -4 -br addr show eth0; curl -s https://ifconfig.me; echo'
+```
+
+```text
+eth0@if1305      UP             172.17.0.2/16
+203.0.113.45
+```
+
+O container tem `172.17.0.2`, um IP privado da rede padrão do Docker. O `ifconfig.me` responde com o IP de onde **ele** viu a conexão chegar: o IP público da sua conexão com a internet (aqui trocado por um endereço de documentação; o seu é outro). No caminho houve pelo menos dois NATs: o do Docker, da rede do container para a sua máquina, e o do seu roteador, da sua rede para a internet. Se o painel do seu roteador mostrar um “IP da internet” em `100.64.x.x` diferente do que o `ifconfig.me` responde, há mais um: o CGNAT da operadora.
+
+### 2. Montando a rede
+
+Agora vamos montar o diagrama: uma rede “de casa”, uma “internet” e um roteador entre elas. O `--sysctl net.ipv4.ip_forward=1` faz o roteador encaminhar pacotes de uma interface para a outra, e o `--cap-add NET_ADMIN` deixa os containers mudarem as próprias rotas e regras de firewall (tudo fica restrito à pilha de rede de cada container).
+
+```bash
+docker network create --subnet 10.10.0.0/24 aula-casa
+docker network create --subnet 198.51.100.0/24 \
+  -o com.docker.network.bridge.enable_ip_masquerade=false aula-internet
+
+docker run -d --name roteador --network aula-casa --ip 10.10.0.2 \
+  --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 nicolaka/netshoot:v0.16 sleep infinity
+docker network connect --ip 198.51.100.2 aula-internet roteador
+
+docker run -d --name site --network aula-internet --ip 198.51.100.10 \
+  --cap-add NET_ADMIN nicolaka/netshoot:v0.16 python3 -m http.server 80
+docker run -d --name notebook --network aula-casa --ip 10.10.0.20 \
+  --cap-add NET_ADMIN nicolaka/netshoot:v0.16 python3 -m http.server 8000
+
+docker exec site ip route del default
+docker exec notebook ip route replace default via 10.10.0.2
+```
+
+As duas últimas linhas fazem a rede se comportar como a de verdade. O `site` perde a rota padrão: assim como a internet, ele só conhece a própria faixa e não sabe chegar em `10.10.0.0/24`. O `notebook` passa a sair pelo `roteador`, como a sua máquina sai pelo roteador de casa. E o `enable_ip_masquerade=false` impede o Docker de fazer NAT por conta própria na rede “internet” (por padrão, ele faz NAT em toda rede bridge; é assim que os seus containers saem para a internet).
+
+### 3. Sem NAT: o pacote vai, a resposta não volta
+
+```bash
+docker exec notebook curl -sS -m 4 -o /dev/null -w '%{http_code}\n' http://198.51.100.10/
+```
+
+```text
+curl: (28) Connection timed out after 4002 milliseconds
+000
+```
+
+O roteador encaminhou o SYN com a origem `10.10.0.20`. O `site` recebeu e tentou responder para `10.10.0.20`, mas não tem rota para essa faixa: a resposta morreu ali. Para o notebook, é silêncio, e silêncio é timeout. É o que aconteceria se um IP privado saísse para a internet sem tradução.
+
+### 4. Com NAT de origem
+
+Ligue o NAT na saída do roteador para a “internet” (`eth1`):
+
+```bash
+docker exec roteador iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
+
+docker exec notebook curl -sS -m 4 -o /dev/null -w '%{http_code}\n' http://198.51.100.10/
+docker logs site 2>&1 | tail -1
+```
+
+```text
+200
+198.51.100.2 - - [29/Nov/2026 04:34:03] "GET / HTTP/1.1" 200 -
+```
+
+Funcionou, e o `site` registrou a requisição vindo de `198.51.100.2`, o **roteador**. Ele nunca soube que existe um `10.10.0.20`. A tabela de conexões do roteador mostra a tradução:
+
+```bash
+docker exec roteador conntrack -L -p tcp
+```
+
+```text
+tcp  6 106 SYN_SENT src=10.10.0.20 dst=198.51.100.10 sport=48624 dport=80 [UNREPLIED] src=198.51.100.10 dst=10.10.0.20 sport=80 dport=48624 ...
+tcp  6 119 TIME_WAIT src=10.10.0.20 dst=198.51.100.10 sport=35344 dport=80 src=198.51.100.10 dst=198.51.100.2 sport=80 dport=35344 [ASSURED] ...
+```
+
+Cada linha tem dois lados: o pacote como saiu (`src=10.10.0.20 ... dport=80`) e a resposta que o roteador espera receber. Na segunda linha, a da conexão com NAT, a resposta esperada vai para `dst=198.51.100.2`: é o IP traduzido. Na primeira, a tentativa do passo 3, a resposta esperada iria para `10.10.0.20`, sem tradução, e nunca chegou (`UNREPLIED`). As portas e os números variam.
+
+Para ver a troca nos pacotes, rode um `tcpdump` no roteador, nas duas interfaces (`-i any`), filtrando só os pacotes com SYN, num **segundo terminal**:
+
+```bash
+docker exec -it roteador tcpdump -l -nn -i any 'tcp port 80 and tcp[tcpflags] & tcp-syn != 0'
+```
+
+E repita o `curl` no primeiro:
+
+```bash
+docker exec notebook curl -s -o /dev/null http://198.51.100.10/
+```
+
+```text
+04:34:15.180746 eth0  In  IP 10.10.0.20.50506 > 198.51.100.10.80: Flags [S], ...
+04:34:15.180757 eth1  Out IP 198.51.100.2.50506 > 198.51.100.10.80: Flags [S], ...
+04:34:15.180782 eth1  In  IP 198.51.100.10.80 > 198.51.100.2.50506: Flags [S.], ...
+04:34:15.180784 eth0  Out IP 198.51.100.10.80 > 10.10.0.20.50506: Flags [S.], ...
+```
+
+O mesmo SYN entra pela `eth0` com origem `10.10.0.20` e sai pela `eth1` com origem `198.51.100.2`. A resposta faz o caminho inverso e é traduzida de volta. Feche o `tcpdump` com `Ctrl+C`.
+
+### 5. De fora para dentro
+
+Agora o `site` tenta falar com a API do notebook, na porta `8000`:
+
+```bash
+docker exec site curl -sv -m 4 http://10.10.0.20:8000/ 2>&1 | grep -E 'Immediate|curl:'
+docker exec site curl -sS -m 4 http://198.51.100.2:8080/
+```
+
+```text
+* Immediate connect fail for 10.10.0.20: Network unreachable
+curl: (7) Failed to connect to 198.51.100.2:8080 after 0 ms: Could not connect to server
+```
+
+O IP privado do notebook não tem rota a partir da “internet”: `Network unreachable`, sem nem mandar pacote. O IP público é do roteador, e no roteador nada escuta na `8080`: recusa. É a situação do colega tentando chamar a API na sua máquina. Para abrir a passagem, crie um redirecionamento de porta (DNAT):
+
+```bash
+docker exec roteador iptables -t nat -A PREROUTING -i eth1 -p tcp --dport 8080 \
+  -j DNAT --to-destination 10.10.0.20:8000
+
+docker exec site curl -sS -m 4 -o /dev/null -w '%{http_code}\n' http://198.51.100.2:8080/
+docker logs notebook 2>&1 | tail -1
+```
+
+```text
+200
+198.51.100.10 - - [29/Nov/2026 04:35:05] "GET / HTTP/1.1" 200 -
+```
+
+Agora o notebook atendeu, e viu a conexão vindo do **site** (`198.51.100.10`): o DNAT troca só o destino, a origem fica.
+
+### 6. Um firewall com estado no roteador
+
+Até aqui o roteador deixa passar tudo. Configure-o como um firewall de borda típico: por padrão, nada atravessa (`-P FORWARD DROP`); respostas de conexões já conhecidas passam (`ESTABLISHED,RELATED`); e conexões novas só podem **sair** de casa para a internet (`-i eth0 -o eth1`):
+
+```bash
+docker exec roteador iptables -P FORWARD DROP
+docker exec roteador iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+docker exec roteador iptables -A FORWARD -i eth0 -o eth1 -j ACCEPT
+
+docker exec notebook curl -sS -m 4 -o /dev/null -w 'notebook -> site: %{http_code}\n' http://198.51.100.10/
+docker exec site curl -sS -m 4 -o /dev/null -w 'site -> 8080: %{http_code}\n' http://198.51.100.2:8080/
+```
+
+```text
+notebook -> site: 200
+site -> 8080: 000
+curl: (28) Connection timed out after 4002 milliseconds
+```
+
+A saída funciona sem nenhuma regra para a volta: o firewall reconhece as respostas pela tabela de conexões. A entrada pela `8080`, que há pouco funcionava, agora dá **timeout**: o DNAT continua lá, mas o pacote é descartado em silêncio. Quem está no `site` não tem como saber se é firewall, máquina desligada ou rota; só sabe que não houve resposta. Os contadores mostram onde o pacote morreu:
+
+```bash
+docker exec roteador iptables -L FORWARD -v -n
+```
+
+```text
+Chain FORWARD (policy DROP 3 packets, 180 bytes)
+ pkts bytes target     prot opt in     out     source               destination
+   12  1268 ACCEPT     all  --  *      *       0.0.0.0/0            0.0.0.0/0            ctstate RELATED,ESTABLISHED
+    1    60 ACCEPT     all  --  eth0   eth1    0.0.0.0/0            0.0.0.0/0
+```
+
+Os 3 pacotes na política `DROP` são o SYN do `site` e as duas retransmissões. Libere a porta, e repare que a regra usa o destino **depois** do DNAT (o notebook e a porta `8000`), porque o filtro roda depois da tradução:
+
+```bash
+docker exec roteador iptables -A FORWARD -i eth1 -o eth0 -p tcp -d 10.10.0.20 --dport 8000 -j ACCEPT
+docker exec site curl -sS -m 4 -o /dev/null -w 'site -> 8080: %{http_code}\n' http://198.51.100.2:8080/
+```
+
+```text
+site -> 8080: 200
+```
+
+Para a porta funcionar de fora, foram precisas **duas** coisas: a tradução (DNAT) e a permissão (firewall). Numa nuvem, é a mesma conversa com outros nomes: o balanceador ou o IP público apontando para a máquina, e o *security group* liberando a porta. E se a máquina tiver o próprio firewall, ele também.
+
+### 7. Ping bloqueado, aplicação no ar
+
+Faça o `site` descartar todo ICMP que chega e teste dos dois jeitos a partir do notebook:
+
+```bash
+docker exec site iptables -A INPUT -p icmp -j DROP
+
+docker exec notebook ping -c 2 -W 1 198.51.100.10
+docker exec notebook curl -sS -m 4 -o /dev/null -w 'curl: %{http_code}\n' http://198.51.100.10/
+```
+
+```text
+PING 198.51.100.10 (198.51.100.10) 56(84) bytes of data.
+
+--- 198.51.100.10 ping statistics ---
+2 packets transmitted, 0 received, 100% packet loss, time 1024ms
+
+curl: 200
+```
+
+100% de perda no ping, e a aplicação respondendo `200` no mesmo segundo. O `ping` testou se o ICMP passa, e só isso.
+
+### 8. Limpe
+
+```bash
+docker rm -f roteador site notebook
+docker network rm aula-casa aula-internet
+```
+
+O [laboratório](../../projeto/) tem chamado em que a primeira impressão é “a rede caiu”. Antes de concluir, teste a **porta** da aplicação, a partir de onde o cliente está e de dentro da própria máquina, e compare: o que muda entre os dois pontos é onde está o filtro.
+
+## Resumo
+
+- Os **IPs privados** da RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) e o espaço compartilhado do CGNAT (`100.64/10`, RFC 6598) não são roteados na internet. Muitas máquinas saem por poucos **IPs públicos**.
+- O **NAT de origem** troca o IP (e, no PAT, a porta) na saída; o **NAT de destino** (redirecionamento de porta, `docker run -p`) troca o destino na entrada. A tabela de **conntrack** desfaz a tradução na volta, e suas entradas expiram com ociosidade.
+- De fora, só se alcança a máquina de dentro com **DNAT e firewall liberado**. Atrás de CGNAT, abrir porta no roteador não basta.
+- Um firewall **com estado** deixa voltar as respostas sozinho; um **sem estado** (como as network ACLs da AWS) precisa de regra para a volta. `DROP` dá timeout, `REJECT` dá recusa.
+- **Ping não é teste de aplicação**: ICMP filtrado não quer dizer servidor fora do ar, e ping respondendo não quer dizer porta acessível. Teste a porta com `nc -zv` ou `curl`.
+
+<NaReuniao
+  frases={[
+    "O ping não responde porque o security group não libera ICMP; a porta 443 abre com nc e o health check responde 200, então o servidor está no ar.",
+    "Abrir a porta no firewall da VM não basta: o security group está na frente e descarta, por isso o parceiro vê timeout e não recusa.",
+    "A sua máquina está atrás de NAT; o 192.168 só existe na sua rede. Para o parceiro testar, publique por um túnel ou suba num ambiente com IP público.",
+  ]}
+  mitos={[
+    { mito: "Se o ping não responde, o servidor está fora do ar.", verdade: "O ping testa só o ICMP, que muitos firewalls e security groups bloqueiam. Para saber se a aplicação está no ar, abra uma conexão na porta dela (nc -zv, curl)." },
+    { mito: "NAT é um firewall.", verdade: "O NAT só traduz endereços; ele barra conexões de fora por efeito colateral, porque não sabe para quem entregar. Qualquer regra de DNAT abre a passagem, e quem decide o que pode passar é o firewall." },
+    { mito: "Liberei a saída na porta 443, então a resposta volta.", verdade: "Só num firewall com estado. Num sem estado, como as network ACLs da AWS, a resposta chega numa porta efêmera do cliente e precisa de regra própria." },
+  ]}
+/>
+
+<Quiz
+  id="redes/avancado/firewall-nat-redes-privadas"
+  perguntas={[
+    {
+      enunciado: "Um servidor de produção não responde ao ping, mas o monitoramento externo diz que o endpoint HTTPS está respondendo 200. Qual é a explicação mais provável?",
+      alternativas: [
+        { texto: "O monitoramento está usando um cache e o servidor caiu.", explicacao: "Possível em teoria, mas o primeiro suspeito, e o mais comum, é o ICMP filtrado. Teste a porta você mesmo com nc ou curl." },
+        { texto: "O ICMP está filtrado no caminho; o ping não testa a porta 443.", correta: true, explicacao: "Ping e HTTPS são tráfegos diferentes, e é comum bloquear só o ICMP (security group, firewall do host). O teste de aplicação é a conexão na porta." },
+        { texto: "O servidor está sobrecarregado e descarta primeiro os pacotes de ping, que têm prioridade mais baixa que o HTTPS.", explicacao: "Um servidor sobrecarregado a ponto de perder pacotes perderia também os do HTTPS." },
+      ],
+    },
+    {
+      enunciado: "O IP público 203.0.113.9 tem uma regra que redireciona a porta 8080 para 10.0.1.5:80 (DNAT). O firewall de borda tem política DROP e libera só ESTABLISHED,RELATED e a saída da rede interna. De fora, um curl para 203.0.113.9:8080 dá timeout. O que falta?",
+      alternativas: [
+        { texto: "Uma regra liberando a entrada para 10.0.1.5 na porta 80.", correta: true, explicacao: "O filtro roda depois do DNAT, então vê o destino já traduzido. Sem essa permissão, o SYN cai na política DROP: timeout." },
+        { texto: "Um MASQUERADE na saída, para a resposta voltar.", explicacao: "A resposta de uma conexão com DNAT é desfeita pelo conntrack. O problema é que o SYN nem chega à máquina." },
+        { texto: "Uma regra liberando a entrada para 203.0.113.9 na porta 8080.", explicacao: "Quando o filtro olha o pacote, o destino já foi trocado para 10.0.1.5:80. A regra precisa casar com o endereço traduzido." },
+        { texto: "Nada: timeout indica que a aplicação em 10.0.1.5 está lenta.", explicacao: "Timeout de conexão é silêncio no handshake; aplicação lenta dá timeout de leitura, com a conexão já aberta." },
+      ],
+    },
+    {
+      enunciado: "Uma subnet tem uma network ACL sem estado que libera saída para a porta 443 e nada mais. As chamadas da aplicação para uma API externa dão timeout. Por quê?",
+      alternativas: [
+        { texto: "A ACL precisa liberar a porta 443 também na entrada da subnet, já que a resposta vem dessa porta.", explicacao: "A resposta sai da porta 443 do servidor, mas chega na porta de origem que o cliente usou, uma porta efêmera alta. É ela que a regra de entrada precisa liberar." },
+        { texto: "A ACL sem estado precisa de regra de entrada para as portas efêmeras da resposta.", correta: true, explicacao: "Sem estado, o filtro não reconhece a resposta como parte de uma conexão que saiu. Cada sentido precisa da sua regra, e a volta chega nas portas efêmeras altas." },
+        { texto: "A API externa está bloqueando o IP privado da aplicação.", explicacao: "A API nem vê o IP privado: a saída passa por NAT. E um bloqueio do lado de lá apareceria igual com ou sem ACL." },
+      ],
+    },
+    {
+      enunciado: "O roteador de casa mostra como IP da internet 100.72.14.3, mas o ifconfig.me responde 198.51.100.77. Um redirecionamento de porta no roteador não funciona de fora. Qual é a causa?",
+      alternativas: [
+        { texto: "O roteador está com o firewall ligado e precisa ser desligado para o redirecionamento funcionar.", explicacao: "Mesmo sem firewall, a conexão de fora não chegaria ao seu roteador. O bloqueio está antes dele." },
+        { texto: "O ifconfig.me mostra o IP do servidor dele, não o seu.", explicacao: "Ele mostra o IP de origem que viu, ou seja, o IP público pelo qual você sai." },
+        { texto: "Há CGNAT: o 100.72.14.3 é da operadora, e a conexão de fora morre no NAT dela.", correta: true, explicacao: "100.64.0.0/10 é a faixa do CGNAT. O IP público é da operadora, compartilhado, e você não controla o redirecionamento nele." },
+      ],
+    },
+  ]}
+/>

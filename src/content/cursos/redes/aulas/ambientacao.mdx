@@ -1,0 +1,166 @@
+---
+titulo: "Por que dev precisa entender rede"
+resumo: "“É problema de rede?”: como a mensagem de erro já aponta a camada que falhou, o kit de ferramentas do curso e o caminho do básico ao laboratório de diagnóstico."
+duracao: "20 min"
+---
+
+import Callout from "../../../../components/Callout.astro";
+import NaReuniao from "../../../../components/NaReuniao.astro";
+import Quiz from "../../../../components/Quiz.astro";
+
+## O problema: “é problema de rede?”
+
+A integração com o parceiro parou. Na reunião, alguém do produto pergunta se é problema de rede, alguém de infra diz que “a rede está ok” e o time de backend jura que o código não mudou. A conversa roda em círculos por meia hora porque ninguém consegue dizer **onde** a requisição parou.
+
+Essa cena se repete com variações: a API sobe no seu notebook mas o colega não consegue acessá-la; o front recebe um erro de CORS que no Postman não aparece; o deploy trocou o IP e metade dos clientes continua batendo no servidor antigo; o proxy devolve `502` e ninguém sabe se o culpado é o proxy ou a aplicação.
+
+Em quase todos esses casos, a resposta já estava na mensagem de erro. “Could not resolve host”, “connection refused”, “timed out”, “certificate has expired” e “502 Bad Gateway” são sintomas de partes **diferentes** do caminho, e quem sabe ler cada um corta a investigação de horas para minutos.
+
+## O conceito: uma requisição é uma sequência de etapas
+
+Quando o seu código chama `https://api.exemplo.com/pedidos`, várias coisas acontecem em ordem, e cada uma pode falhar sozinha:
+
+1. **Nome → IP (DNS):** o nome `api.exemplo.com` vira um endereço IP.
+2. **Rota até o IP:** os pacotes precisam conseguir chegar a esse endereço, passando por roteadores, NAT e firewalls.
+3. **Conexão TCP na porta:** alguém precisa estar escutando na porta `443` daquele IP e aceitar a conexão.
+4. **TLS:** cliente e servidor negociam a criptografia, e o cliente confere o certificado.
+5. **HTTP:** só então a requisição `GET /pedidos` é enviada e a resposta volta, com um status.
+
+“Problema de rede” costuma querer dizer “falhou em alguma das etapas 1 a 4”. Um `404` ou um `500`, por exemplo, prova que a rede funcionou: a requisição chegou, foi entendida e a aplicação respondeu.
+
+<Callout tipo="atencao">
+Neste curso, **domínio** é sempre o nome DNS, como `exemplo.com` ou `api.exemplo.com`. Domínio Windows (Active Directory), login de rede corporativa e afins são outro assunto e ficam fora do escopo.
+</Callout>
+
+## A analogia: a encomenda que não chegou
+
+Pense na requisição como uma encomenda. Primeiro você descobre o endereço a partir do nome do destinatário (DNS). Depois a transportadora precisa conseguir chegar à rua (rota). Alguém precisa atender a porta do número certo (porta TCP). O porteiro confere a identidade do entregador (TLS). Só então o pacote é aberto e lido (HTTP).
+
+“Endereço não encontrado”, “ninguém atendeu”, “o porteiro bateu a porta na cara” e “o destinatário recusou o conteúdo” são problemas diferentes, com responsáveis diferentes. Dizer só “a entrega falhou” não ajuda ninguém.
+
+## O diagrama: onde cada erro aparece
+
+```text
+ seu código
+     │
+     ▼
+┌──────────────┐  falha → "Could not resolve host", ENOTFOUND, NXDOMAIN
+│ 1. DNS       │
+└──────┬───────┘
+       ▼
+┌──────────────┐  falha → "timed out" (ninguém responde), "No route to host"
+│ 2. Rota      │
+└──────┬───────┘
+       ▼
+┌──────────────┐  falha → "Connection refused", ECONNREFUSED (ninguém escuta)
+│ 3. TCP/porta │
+└──────┬───────┘
+       ▼
+┌──────────────┐  falha → "certificate has expired", "hostname mismatch"
+│ 4. TLS       │
+└──────┬───────┘
+       ▼
+┌──────────────┐  resposta → 2xx, 3xx, 4xx, 5xx (a rede funcionou;
+│ 5. HTTP      │             o 502/504 de um proxy é outra história)
+└──────────────┘
+```
+
+O curso inteiro é este diagrama visto cada vez mais de perto.
+
+## Na prática: o kit `ferramentas`
+
+Você não precisa instalar nenhuma ferramenta de rede. Todo exemplo do curso roda dentro do [netshoot](https://github.com/nicolaka/netshoot), uma imagem com `curl`, `dig`, `ss`, `nc`, `tcpdump`, `openssl`, `iptables` e companhia. É o mesmo kit que o laboratório final oferece como serviço `ferramentas`, na mesma versão:
+
+```bash
+docker run --rm -it nicolaka/netshoot:v0.16
+```
+
+Você cai num shell dentro do container. Rode os quatro comandos abaixo, um de cada vez, e compare as mensagens:
+
+```bash
+curl -sS https://nao-existe.invalid/
+curl -sS http://localhost:8080/
+curl -sS --connect-timeout 3 http://192.0.2.1/
+curl -sS -o /dev/null -w "%{http_code}\n" https://example.com/nao-existe
+```
+
+Saída típica:
+
+```text
+curl: (6) Could not resolve host: nao-existe.invalid (Domain name not found)
+curl: (7) Failed to connect to localhost:8080 after 0 ms: Could not connect to server
+curl: (28) Connection timed out after 3001 milliseconds
+404
+```
+
+Como ler:
+
+- **`(6) Could not resolve host`**: falhou na etapa 1. O nome não virou IP (`.invalid` é um sufixo reservado que nunca existe). Não adianta olhar firewall nem código: o problema é o nome.
+- **`(7) Failed to connect ... after 0 ms`**: falhou na etapa 3, e rápido. O IP respondeu, mas **ninguém escuta** na porta `8080` do `localhost` do container. Com `-v`, o `curl` mostra a causa exata: `Connection refused`.
+- **`(28) Connection timed out`**: ninguém respondeu nada em 3 segundos. `192.0.2.1` é um endereço reservado para documentação e, na maioria das redes, os pacotes somem no caminho. Em algumas redes corporativas ou VPNs o resultado pode variar.
+- **`404`**: a rede funcionou de ponta a ponta. DNS, rota, TCP e TLS deram certo; foi a aplicação que disse “não tenho essa página”.
+
+Digite `exit` para sair; o `--rm` remove o container. O número entre parênteses é o código de saída do `curl` (`echo $?` mostra o mesmo número), útil em scripts.
+
+## O caminho do curso
+
+| Etapa | O que você ganha |
+|---|---|
+| **Básico** | O modelo mental: camadas, IP e portas, `localhost` × `0.0.0.0`, DNS e TCP/UDP. Você passa a dizer em que etapa a requisição parou. |
+| **Médio** | HTTP por dentro, HTTPS e TLS, CORS e HTTP/2/3: os problemas que aparecem depois que a conexão já abriu. |
+| **Avançado** | Proxy reverso, load balancer, firewall, NAT e o método de diagnóstico por camadas, até olhar os pacotes com `tcpdump`. |
+| **Laboratório** | Oito chamados em Docker Compose, cada um com um sintoma real para você investigar, provar com comandos e explicar. |
+
+O [laboratório de diagnóstico](../projeto/) é o projeto final: você não constrói nada, investiga. Cada aula prepara pelo menos um dos chamados. Quando terminar uma aula, vale abrir o laboratório e reler os sintomas com o vocabulário novo.
+
+Comece pelo nível básico, com [Camadas: do clique ao pacote](../basico/camadas/).
+
+## Resumo
+
+- Uma requisição passa por DNS, rota, conexão TCP, TLS e HTTP, e cada etapa falha com uma mensagem própria.
+- “É problema de rede?” tem resposta objetiva: se veio um status HTTP, a rede funcionou até a aplicação.
+- `Could not resolve host`, `Connection refused` e `timed out` apontam para etapas diferentes e para responsáveis diferentes.
+- Domínio, aqui, é o nome DNS; domínio Windows/AD está fora do escopo.
+- Todo exemplo roda no kit `nicolaka/netshoot:v0.16`, o mesmo serviço `ferramentas` do laboratório.
+
+<NaReuniao
+  frases={[
+    "Antes de dizer que é rede: qual foi a mensagem de erro exata? Ela já diz em que etapa parou.",
+    "Veio um 404, então DNS, conexão e TLS estão funcionando; o problema está na aplicação ou na rota da API.",
+    "É timeout, não recusa: o pacote não está tendo resposta, então vamos olhar firewall e rota antes do serviço.",
+  ]}
+  mitos={[
+    { mito: "Qualquer erro numa chamada HTTP é problema de rede.", verdade: "Um status HTTP, até um 500, prova que a requisição atravessou a rede e chegou a alguém que respondeu." },
+    { mito: "Se o erro é de rede, não há nada que o dev possa investigar.", verdade: "A mensagem de erro e meia dúzia de comandos (curl, dig, ss, nc) localizam a etapa que falhou antes de qualquer chamado para infra." },
+  ]}
+/>
+
+<Quiz
+  id="redes/ambientacao"
+  perguntas={[
+    {
+      enunciado: "A chamada para o serviço de pagamentos devolve HTTP 500. Alguém pergunta se é problema de rede. Qual é a leitura mais precisa?",
+      alternativas: [
+        { texto: "É provável que seja rede: um 500 costuma indicar que o pacote se perdeu no caminho.", explicacao: "Pacote perdido não gera status nenhum, gera timeout. Para existir um 500, alguém recebeu a requisição e respondeu." },
+        { texto: "A rede funcionou até o servidor; o erro aconteceu no processamento da requisição.", correta: true, explicacao: "DNS, rota, TCP e TLS deram certo, e quem respondeu foi a aplicação (ou um intermediário). O próximo passo é o log do serviço." },
+        { texto: "Não dá para saber sem capturar os pacotes com tcpdump.", explicacao: "O status já responde a pergunta “é rede?”. O tcpdump é útil quando nem a conexão abre." },
+      ],
+    },
+    {
+      enunciado: "O curl termina com “Could not resolve host: api.parceiro.com”. Onde começa a investigação?",
+      alternativas: [
+        { texto: "No firewall, porque ele pode estar bloqueando a porta 443.", explicacao: "Um bloqueio de porta daria timeout ou recusa. Aqui o curl nem chegou a ter um IP para tentar." },
+        { texto: "No certificado do parceiro, que pode ter vencido.", explicacao: "O TLS só acontece depois da conexão TCP, e a conexão exige o IP que o DNS não entregou." },
+        { texto: "Na resolução de nomes: o nome está certo e existe um registro DNS para ele?", correta: true, explicacao: "O erro é da etapa 1. Confira a grafia, o registro DNS e o resolvedor que a máquina usa." },
+      ],
+    },
+    {
+      enunciado: "Neste curso, o que “domínio” quer dizer?",
+      alternativas: [
+        { texto: "O nome DNS, como exemplo.com ou api.exemplo.com.", correta: true, explicacao: "É o nome que o DNS traduz em IP. Domínio Windows/Active Directory é outro assunto e fica fora do escopo." },
+        { texto: "O domínio Windows (Active Directory) em que a máquina faz login.", explicacao: "Esse uso da palavra existe, mas o curso não trata de Active Directory." },
+        { texto: "A faixa de IPs privados de uma rede corporativa.", explicacao: "Faixa de IPs é uma sub-rede (assunto do avançado), não um domínio." },
+      ],
+    },
+  ]}
+/>

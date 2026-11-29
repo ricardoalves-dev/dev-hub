@@ -1,2 +1,5 @@
 # Arquivos do projeto final vão no .zip: LF em qualquer SO, para o zip sair igual no Windows e no CI.
 projetos/** text eol=lf
+
+# Imagens e scripts do laboratório rodam em Linux: LF sempre.
+laboratorios/** text eol=lf

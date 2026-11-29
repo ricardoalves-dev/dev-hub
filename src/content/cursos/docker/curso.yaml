@@ -11,5 +11,5 @@ prerequisitos:
   conhecimentos:
     - "Usar o terminal no dia a dia"
     - "Git básico"
-    - "Noções de HTTP e APIs REST"
+    - "Noções de HTTP e APIs REST (o curso Redes e protocolos para devs cobre isso)"
     - "Saber criar uma API REST simples em alguma linguagem"
