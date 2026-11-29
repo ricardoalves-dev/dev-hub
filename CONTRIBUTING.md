@@ -31,6 +31,12 @@ src/
   lib/                     # catálogo, quiz, zip do projeto (com testes em tests/)
   pages/                   # rotas, /progresso e downloads/<curso>-projeto-final.zip
 projetos/<curso>/          # projeto final do curso (vira página e .zip)
+laboratorios/              # só em cursos com projeto em formato de laboratório
+  testar-etapa.sh          # testa uma etapa de ponta a ponta
+  <curso>/
+    comum/                 # arquivos compartilhados entre etapas (servidor, entrypoint, chamado-ajustes.md)
+    etapa-N/<servico>/     # Dockerfile + VERSION de cada imagem publicada
+    etapa-N/correcao-referencia.yaml
 scripts/check-links.mjs    # falha se algum href/src interno do build não resolver
 docs/referencias/          # material de origem, só local (ignorado pelo Git)
 ```
@@ -155,9 +161,64 @@ Crie `projetos/<curso>/` com:
 
 O build gera sozinho `downloads/<curso>-projeto-final.zip` com esses arquivos para toda pasta de `projetos/` que tenha `README.md`. O `.gitattributes` força LF nesses arquivos para o zip sair igual no Windows e no CI.
 
+Projetos em formato de laboratório (como o de Redes) acrescentam `cenarios/` e `diagnosticos/`, que também vão no zip. Veja a seção "Como criar um laboratório".
+
 ### 7. Verificar
 
 Rode `npm test && npm run check`. O build valida os schemas e os quizzes, e o `check` falha se houver link quebrado.
+
+## Como criar um laboratório
+
+Um laboratório é um projeto final em que o aluno diagnostica chamados em vez de construir algo. Cada etapa é um chamado com um cenário em Docker Compose, uma causa escondida e uma correção que o aluno escreve. O curso de Redes é o exemplo.
+
+### Layout
+
+```text
+projetos/<curso>/
+  README.md, CLAUDE.md, .claude/skills/avaliar-projeto/SKILL.md
+  diagnosticos/MODELO.md              # modelo do relatório de cada etapa
+  cenarios/etapa-N/
+    CHAMADO.md                        # sintoma, comportamento esperado e ajustes permitidos
+    compose.yaml                      # o cenário; usa imagens do GHCR com tag fixa
+    verificar.sh, verificar.ps1       # imprimem OK ou AINDA COM PROBLEMA
+laboratorios/<curso>/
+  comum/                              # código e scripts usados por várias etapas
+  etapa-N/<servico>/Dockerfile        # uma pasta por imagem
+  etapa-N/<servico>/VERSION           # tag publicada da imagem
+  etapa-N/correcao-referencia.yaml    # a correção do autor, usada só nos testes
+```
+
+As imagens se chamam `ghcr.io/ricardoalves-dev/dev-hub-lab-<curso>-etapa-N-<servico>:<VERSION>`. O contexto de build é `laboratorios/<curso>`, então os Dockerfiles podem usar `COPY comum/...`. Use `ENTRYPOINT ["sh","/app/entrypoint.sh"]`, porque o bit de execução se perde em checkouts no Windows.
+
+### Regra: nada legível no zip
+
+O zip e o `compose.yaml` não podem revelar o defeito nem a resposta: o defeito mora dentro da imagem, e o aluno o descobre com ferramentas. O teste `tests/laboratorio.test.ts` varre o conteúdo dos arquivos de `projetos/<curso>/` (menos `README.md` e `SKILL.md`) atrás de palavras proibidas (`PALAVRAS_PROIBIDAS` em `src/lib/laboratorio.ts`, como "defeito", "bug", "errado", "gabarito" e o IP de loopback) e confere que toda imagem tem tag fixa (nunca `latest`) igual ao `VERSION` da pasta correspondente. Comentários e nomes de variáveis também contam como vazamento, então escreva-os como se o aluno fosse ler.
+
+### Ajustes neutros
+
+A lista de ajustes permitidos é a mesma em todos os chamados (`laboratorios/<curso>/comum/chamado-ajustes.md`), para que ela não denuncie qual é o problema: `HOST`, `PORT`, `CORS_ORIGENS` e `LOG_LEVEL` no servidor da API, mais arquivos de configuração (nginx, CoreDNS, firewall) montados como config inline do Compose. A variável `MODO` só pode aparecer nos Dockerfiles, nunca no `compose.yaml`. Como caminhos relativos num `-f` extra resolvem a partir da pasta do primeiro `-f`, as correções não montam arquivos por caminho: o conteúdo vai inline, em `configs:` com `content:` (Compose 2.23 ou mais novo).
+
+### Scripts de verificação
+
+- `verificar.sh` é POSIX `sh` (sem recursos de bash) e usa `docker compose $LAB_COMPOSE_ARGS exec -T ferramentas ...`. Imprime `OK` (saída 0) ou `AINDA COM PROBLEMA` (saída diferente de 0). O contrato completo da variável `LAB_COMPOSE_ARGS` está no cabeçalho de `laboratorios/testar-etapa.sh`.
+- `verificar.ps1` faz o mesmo no PowerShell e precisa ser salvo em UTF-8 **com BOM**, para o Windows PowerShell 5.1 ler os acentos.
+- Sem a correção, o cenário precisa manter o serviço `ferramentas` rodando, para uma pilha quebrada não contar como "problema reproduzido".
+
+### Testar uma etapa
+
+```bash
+bash laboratorios/testar-etapa.sh <curso> <N>     # ex.: bash laboratorios/testar-etapa.sh redes 1
+```
+
+O script faz o build local das imagens da etapa, sobe o cenário e exige que o `verificar` falhe, sobe de novo com `correcao-referencia.yaml` e exige que passe, e sempre derruba tudo no fim. Se houver PowerShell, roda o `verificar.ps1` também. No Git Bash do Windows, prefixe com `MSYS_NO_PATHCONV=1` os comandos que levam caminhos absolutos de dentro do contêiner; sem isso o MSYS converte o caminho.
+
+### Publicação das imagens
+
+O workflow `.github/workflows/laboratorios.yml` descobre as etapas e os serviços pelas pastas `laboratorios/<curso>/etapa-*/<servico>/Dockerfile` (matrix dinâmica), então uma etapa nova não exige mudar o arquivo. Em pull request ele só testa cada etapa. Em push na `main`, depois dos testes, publica cada imagem no GHCR para `linux/amd64` e `linux/arm64`. Pontos de atenção:
+
+- **Republicar:** a tag publicada é o conteúdo de `VERSION`. Para mudar uma imagem, suba o `VERSION` e a tag no `compose.yaml`; o teste de imagens acusa se as duas divergirem.
+- **Visibilidade:** pacotes novos no GHCR nascem privados. Depois da primeira publicação, torne cada pacote público manualmente (página do pacote, Package settings, Change visibility); senão o aluno não consegue baixar a imagem.
+- **Certificados fixos:** a PKI da etapa 7 fica versionada em `laboratorios/redes/etapa-7/pki/`. Use o `gerar.sh` só se ela expirar ou se perder, e republique as imagens.
 
 ## Referências locais
 
