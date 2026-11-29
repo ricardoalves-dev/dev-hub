@@ -101,25 +101,26 @@ docker compose version
 
 Se o Docker não estiver disponível ou não estiver em execução, os itens 2 e 3 ficam `NÃO VALIDADO` (nunca `ATENDIDO`). Dizer ao estudante como destravar: abrir o Claude Code numa máquina com Docker em execução e rodar `/avaliar-projeto` de novo.
 
-Todos os comandos de Compose dos passos 5 a 7 rodam **dentro de `cenarios/etapa-N/`**. No Git Bash do Windows, prefixar com `MSYS_NO_PATHCONV=1` os comandos que levam caminhos absolutos de dentro do contêiner.
+Todos os comandos de Compose dos passos 5 a 7 rodam **dentro de `cenarios/etapa-N/`**. O diretório atual pode não persistir entre uma chamada de shell e outra, então cada chamada começa com `cd cenarios/etapa-N &&` (a partir da raiz do projeto do estudante), inclusive as dos blocos e das listas abaixo, que omitem o `cd` por brevidade. No Git Bash do Windows, prefixar com `MSYS_NO_PATHCONV=1` os comandos que levam caminhos absolutos de dentro do contêiner.
 
 ## 5. Investigar o cenário sem a correção (item 2)
 
-Subir o cenário **só com o `compose.yaml`**, em segundo plano (nunca em primeiro plano, que não termina):
+Subir o cenário **só com o `compose.yaml`**, em segundo plano (nunca em primeiro plano, que não termina). Antes, derrubar qualquer execução anterior (que pode ter ficado de pé com o `correcao.yaml` aplicado), para ter certeza de que o estado é "sem correção":
 
 ```bash
-docker compose -f compose.yaml up -d
-docker compose -f compose.yaml ps
+cd cenarios/etapa-N && docker compose -f compose.yaml down -v
+cd cenarios/etapa-N && docker compose -f compose.yaml up -d
+cd cenarios/etapa-N && docker compose -f compose.yaml ps
 ```
 
 Confirmar que o sintoma existe, rodando o `verificar` com os argumentos de Compose fixados no arquivo original (para que ele não use o `correcao.yaml`):
 
 ```bash
-LAB_COMPOSE_ARGS="-f compose.yaml" sh verificar.sh          # Linux, macOS, Git Bash
+cd cenarios/etapa-N && LAB_COMPOSE_ARGS="-f compose.yaml" sh verificar.sh          # Linux, macOS, Git Bash
 ```
 
 ```powershell
-$env:LAB_COMPOSE_ARGS = "-f compose.yaml"; ./verificar.ps1; Remove-Item Env:LAB_COMPOSE_ARGS   # PowerShell
+Set-Location cenarios/etapa-N; $env:LAB_COMPOSE_ARGS = "-f compose.yaml"; ./verificar.ps1; Remove-Item Env:LAB_COMPOSE_ARGS   # PowerShell
 ```
 
 O esperado é `AINDA COM PROBLEMA`.
@@ -152,9 +153,9 @@ Conferir o `correcao.yaml` antes de subir:
 Recriar o cenário **com a correção**:
 
 ```bash
-docker compose -f compose.yaml down -v
-docker compose -f compose.yaml -f correcao.yaml up -d
-sh verificar.sh          # ou ./verificar.ps1 no PowerShell
+cd cenarios/etapa-N && docker compose -f compose.yaml down -v
+cd cenarios/etapa-N && docker compose -f compose.yaml -f correcao.yaml up -d
+cd cenarios/etapa-N && sh verificar.sh          # ou ./verificar.ps1 no PowerShell
 ```
 
 O `verificar` aplica o `correcao.yaml` sozinho quando ele existe. O esperado é `OK`.
@@ -173,7 +174,7 @@ Uma correção que faz o `verificar` passar mas é um contorno deixa o item 3 `P
 Sempre, inclusive quando algum passo falhar no meio:
 
 ```bash
-docker compose -f compose.yaml -f correcao.yaml down -v   # ou só -f compose.yaml, se não houver correcao.yaml
+cd cenarios/etapa-N && docker compose -f compose.yaml -f correcao.yaml down -v   # ou só -f compose.yaml, se não houver correcao.yaml
 ```
 
 e apagar qualquer arquivo temporário criado pelo `docker compose cp`. Os cenários não guardam dados do estudante, então `down -v` é seguro e deixa a próxima avaliação começar do zero.
