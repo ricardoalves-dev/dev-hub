@@ -1,0 +1,6 @@
+# Correção de referência da etapa 1 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A api vinha escutando só no loopback do contêiner; passa a escutar em todas as interfaces.
+services:
+  api:
+    environment:
+      HOST: 0.0.0.0

@@ -1,0 +1,68 @@
+# A API está fora do ar, mas o contêiner está de pé
+
+## O que chegou
+
+> Oi! Subi a API com o compose do projeto e o front não conecta: a tela mostra "Não foi possível falar com a API" e o console do navegador acusa falha de conexão em `http://localhost:8080`. Pedi para outro serviço da mesma rede do compose chamar a API e também não deu. O estranho é que o contêiner está de pé: `docker compose ps` mostra a `api` como `Up`, ninguém reiniciou nada e os logs não têm nenhum erro. Não mexemos no compose. Consegue dar uma olhada?
+
+O esperado: qualquer serviço da rede do cenário (e o front, pela porta publicada no seu computador) recebe `200` de `GET /health` na API.
+
+## Como subir
+
+Nesta pasta (`cenarios/etapa-1`):
+
+```sh
+docker compose up -d
+```
+
+As ferramentas de diagnóstico (`curl`, `dig`, `ss`, `tcpdump`, `openssl` e outras) estão no serviço `ferramentas`, que está na mesma rede dos outros serviços:
+
+```sh
+docker compose exec ferramentas bash
+```
+
+Para derrubar tudo ao final: `docker compose down`.
+
+## Ajustes que você pode fazer no correcao.yaml
+
+A correção vai num arquivo `correcao.yaml`, nesta pasta, que o Compose aplica por cima do `compose.yaml` (override). Não altere o `compose.yaml` nem as imagens: tudo o que dá para ajustar está nesta lista, e a lista é a mesma em todos os chamados. Descobrir qual ajuste resolve é parte do diagnóstico.
+
+**Variáveis do servidor da API** (o mesmo servidor em todos os chamados):
+
+| Variável | O que controla |
+|---|---|
+| `HOST` | endereço de rede em que o servidor aceita conexões |
+| `PORT` | porta em que o servidor aceita conexões |
+| `CORS_ORIGENS` | origens (`esquema://host:porta`) de onde um navegador pode chamar a API, separadas por vírgula |
+| `LOG_LEVEL` | quantidade de log: `debug`, `info`, `warn` ou `error` (`debug` mostra os cabeçalhos de cada requisição) |
+
+```yaml
+services:
+  api:
+    environment:
+      LOG_LEVEL: debug
+```
+
+**Arquivos de configuração de nginx, CoreDNS ou firewall**, montados como config inline do Compose (Docker Compose 2.23 ou mais novo). O conteúdo vai dentro do próprio `correcao.yaml` (não aponte para arquivos por caminho), e o `target` é o caminho que o programa lê dentro do contêiner, que você descobre investigando o contêiner (`docker compose exec <serviço> sh`):
+
+```yaml
+configs:
+  minha-config:
+    content: |
+      # conteúdo completo do arquivo
+services:
+  nome-do-servico:
+    configs:
+      - source: minha-config
+        target: /caminho/do/arquivo/no/conteiner
+```
+
+Para aplicar a correção, suba o cenário de novo com os dois arquivos:
+
+```sh
+docker compose -f compose.yaml -f correcao.yaml up -d
+```
+
+## Quando terminar
+
+1. Com o cenário de pé (e a correção aplicada), rode nesta pasta `sh verificar.sh` (Linux, macOS ou Git Bash) ou `./verificar.ps1` (PowerShell; se a política de execução bloquear, use `powershell -ExecutionPolicy Bypass -File verificar.ps1`). Ele imprime `OK` quando o sintoma sumiu ou `AINDA COM PROBLEMA` quando continua.
+2. Registre a investigação em `diagnosticos/etapa-1.md`, na raiz do projeto, seguindo o `diagnosticos/MODELO.md`.
