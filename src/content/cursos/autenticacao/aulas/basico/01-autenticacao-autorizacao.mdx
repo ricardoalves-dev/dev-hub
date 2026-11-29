@@ -1,0 +1,340 @@
+---
+titulo: "Autenticação × autorização"
+resumo: "“É 401 ou 403?”: quem você é × o que você pode, o que a RFC exige no 401 (o WWW-Authenticate), quando o 404 é a resposta certa e como a API “sabe” que você está logado, num middleware em node:http."
+duracao: "35 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “está dando acesso negado”
+
+O suporte abre o chamado: “o usuário está tomando acesso negado no relatório”. Alguém do time pede para “liberar a permissão dele”. Outra pessoa adiciona o papel de admin, o usuário tenta de novo, e nada muda. Meia hora depois, descobre-se que a resposta era `401`, não `403`: o token dele tinha expirado, e permissão nenhuma resolveria.
+
+“Acesso negado” é uma frase que esconde duas falhas diferentes. Uma é “não sei quem você é”; a outra é “sei quem você é, e você não pode”. Elas têm status diferentes, causas diferentes e correções diferentes, e confundir as duas é o erro mais comum em reunião sobre autenticação.
+
+## O conceito: duas perguntas, nesta ordem
+
+**Autenticação** (*authentication*, “authn”) responde **quem fez esta requisição?** A API olha a credencial que veio (senha no login; depois, um id de sessão ou um token) e chega a uma identidade: “é a usuária `u1`, ana”. Ou não chega.
+
+**Autorização** (*authorization*, “authz”) responde **essa identidade pode fazer esta ação, neste recurso?** “A ana pode listar os usuários?” A resposta depende de regras: papéis, donos de recurso, plano contratado.
+
+A ordem importa: não dá para decidir o que alguém pode fazer sem saber quem é. Por isso, num servidor, a autenticação roda primeiro (num middleware, para todas as rotas protegidas) e a autorização roda depois, perto da regra de negócio de cada rota.
+
+### 401 e 403 pela RFC
+
+O HTTP tem um status para cada pergunta. O que segue é da RFC 9110, a especificação atual da semântica do HTTP:
+
+| Status | Significa | O que a RFC exige ou recomenda |
+|---|---|---|
+| `401 Unauthorized` | **Falta autenticação válida**: a credencial não veio, ou veio e não vale (expirada, assinatura inválida, sessão inexistente) | O servidor **deve** mandar o header `WWW-Authenticate` com pelo menos um desafio, dizendo como se autenticar |
+| `403 Forbidden` | O servidor **entendeu e se recusa** a atender. Se veio credencial, ela é considerada **insuficiente** para esse acesso | O cliente **não deve** repetir a requisição com as mesmas credenciais: não vai mudar nada |
+| `404 Not Found` | Usado no lugar do `403` quando a API quer **esconder que o recurso existe** | A RFC permite explicitamente essa troca |
+
+O nome `Unauthorized` é um acidente histórico: o `401` é sobre **autenticação**, não sobre autorização. O `403` também não exige login: uma regra como “este endpoint só aceita chamadas da rede interna” responde `403` para qualquer um.
+
+O `404` no lugar do `403` é comum em recursos de outros usuários: se `GET /api/pedidos/981` é de outra pessoa, responder `403` confirma que o pedido `981` existe. Responder `404` não confirma nada. O avançado volta a isso na aula sobre autorização.
+
+### O desafio: `WWW-Authenticate`
+
+O `WWW-Authenticate` diz ao cliente **qual esquema** de autenticação usar, com parâmetros. Os que você vai encontrar:
+
+```text
+WWW-Authenticate: Basic realm="api"
+WWW-Authenticate: Bearer realm="api"
+WWW-Authenticate: Bearer realm="api", error="invalid_token", error_description="token expirado"
+```
+
+- **`Basic`** (RFC 7617): usuário e senha em base64 no header `Authorization` de cada requisição. Base64 não esconde nada, então só faz sentido sobre HTTPS. Um navegador que recebe `401` com `Basic` abre aquela janelinha nativa de usuário e senha.
+- **`Bearer`** (RFC 6750): “quem porta o token, usa”. O cliente manda `Authorization: Bearer <token>`, e é o esquema das APIs que validam JWT. A RFC 6750 define códigos de erro para o desafio: `invalid_request` (requisição malformada, `400`), `invalid_token` (expirado, revogado, assinatura inválida, `401`) e `insufficient_scope` (o token não tem o escopo exigido, `403`). Quando a requisição veio **sem** credencial nenhuma, o desafio vai **sem** código de erro.
+
+Para sessão em cookie não existe esquema registrado. Muitas APIs respondem `401` sem `WWW-Authenticate`, o que descumpre a RFC. O nome do esquema é livre, e a aula de cookies usa um próprio.
+
+### “Como a API sabe que estou logado?”
+
+Ela não sabe, no sentido de lembrar. Como você viu na [ambientação](../../ambientacao/), o HTTP não guarda estado. O que existe é um trecho de código, o **middleware de autenticação**, que roda no começo de **toda** requisição protegida e faz sempre o mesmo:
+
+1. procura a credencial (header `Authorization` ou cookie);
+2. confere se ela vale: procura a sessão no armazenamento, ou valida a assinatura e a validade do token;
+3. se vale, anexa a identidade à requisição (`req.usuario`, `res.locals.usuario`) e segue; se não, responde `401`.
+
+“O usuário está logado” quer dizer: ele tem uma credencial que, **nesta requisição**, passou nesse passo 2.
+
+## A analogia: a portaria e a catraca do andar
+
+No prédio da empresa, a portaria confere o seu crachá: “é a Ana, do financeiro” (autenticação). No elevador, a catraca do 12º andar confere se o financeiro entra ali (autorização). Se o crachá está vencido, quem barra é a portaria, e a solução é renovar o crachá. Se o crachá está bom e a catraca não abre, renovar o crachá não ajuda: é preciso pedir acesso ao andar. Ligar para o RH (pedir permissão) quando o problema é o crachá vencido é exatamente o erro do chamado do começo.
+
+## O diagrama: onde nasce cada status
+
+```text
+ requisição
+     │
+     ▼
+┌─────────────────────────────┐   sem credencial         → 401 + WWW-Authenticate: Bearer realm="api"
+│ middleware de autenticação  │   credencial que não vale → 401 + ... error="invalid_token"
+└──────────────┬──────────────┘
+               │ identidade: { id: "u1", papeis: ["leitor"] }
+               ▼
+┌─────────────────────────────┐   identidade sem o papel  → 403
+│ regra de autorização da rota│   recurso de outro dono   → 403, ou 404 para não revelar
+└──────────────┬──────────────┘
+               ▼
+          handler → 200
+```
+
+Num incidente, o status já diz em que caixa olhar: `401` manda investigar a credencial (chegou? expirou? foi emitida para outra API?); `403` manda investigar regras e papéis daquele usuário.
+
+## Na prática: um middleware em `node:http`
+
+O exemplo separa as regras (`autenticacao.ts`) do servidor (`servidor.ts`). Os tokens são opacos e fixos, de laboratório, para o foco ficar no fluxo; a aula 04 e o nível médio trocam isso por JWT de verdade.
+
+`autenticacao.ts`:
+
+```ts
+import type { IncomingMessage } from "node:http";
+
+export type Usuario = { id: string; nome: string; papeis: string[] };
+export type Falha = "sem-credencial" | "credencial-invalida";
+
+// Tokens opacos de laboratório. Numa API real, viriam de uma sessão ou de um JWT validado.
+const tokens = new Map<string, Usuario>([
+  ["tok-ana-lab", { id: "u1", nome: "ana", papeis: ["leitor"] }],
+  ["tok-bia-lab", { id: "u2", nome: "bia", papeis: ["leitor", "admin"] }],
+]);
+
+// Autenticação: descobrir QUEM fez a requisição.
+export function autenticar(req: IncomingMessage): Usuario | Falha {
+  const cabecalho = req.headers.authorization;
+  if (!cabecalho) return "sem-credencial";
+  const [esquema, token] = cabecalho.split(" ");
+  if (esquema?.toLowerCase() !== "bearer" || !token) return "credencial-invalida";
+  return tokens.get(token) ?? "credencial-invalida";
+}
+
+// O desafio do 401 (RFC 9110: obrigatório). Sem credencial, sem código de erro (RFC 6750).
+export function desafio(falha: Falha): string {
+  return falha === "sem-credencial" ? 'Bearer realm="api"' : 'Bearer realm="api", error="invalid_token"';
+}
+
+// Autorização: decidir se ESSE usuário pode fazer ESSA ação.
+export function pode(usuario: Usuario, papel: string): boolean {
+  return usuario.papeis.includes(papel);
+}
+```
+
+`servidor.ts`:
+
+```ts
+import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
+import { autenticar, desafio, pode } from "./autenticacao.ts";
+
+function json(res: ServerResponse, status: number, corpo: unknown, cabecalhos: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...cabecalhos });
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+const servidor = createServer((req, res) => {
+  // 1. Autenticação: sem identidade válida, 401 com o desafio.
+  const usuario = autenticar(req);
+  if (typeof usuario === "string") {
+    return json(res, 401, { erro: "autenticação necessária" }, { "WWW-Authenticate": desafio(usuario) });
+  }
+
+  if (req.method === "GET" && req.url === "/api/perfil") {
+    return json(res, 200, { id: usuario.id, nome: usuario.nome });
+  }
+
+  if (req.method === "GET" && req.url === "/api/admin/usuarios") {
+    // 2. Autorização: identidade conhecida, mas sem o papel exigido, 403.
+    if (!pode(usuario, "admin")) return json(res, 403, { erro: "permissão insuficiente" });
+    return json(res, 200, { usuarios: ["ana", "bia"] });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:3000"));
+```
+
+Repare no `import type` para o que é só tipo e na extensão `.ts` no import local: são as duas regras para o Node executar TypeScript direto. Rode `node servidor.ts` e, noutro terminal, faça as quatro chamadas. As saídas abaixo são reais, sem as linhas `Date`, `Connection`, `Keep-Alive` e `Transfer-Encoding`.
+
+### 1. Sem credencial
+
+```bash
+curl -si http://127.0.0.1:3000/api/perfil
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+WWW-Authenticate: Bearer realm="api"
+
+{"erro":"autenticação necessária"}
+```
+
+### 2. Com um token que não vale
+
+```bash
+curl -si -H "Authorization: Bearer tok-inventado" http://127.0.0.1:3000/api/perfil
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+WWW-Authenticate: Bearer realm="api", error="invalid_token"
+
+{"erro":"autenticação necessária"}
+```
+
+O status é o mesmo, mas o desafio diz ao cliente a diferença: no primeiro caso faltou credencial; no segundo, ela veio e foi recusada. Um cliente bem feito usa isso para decidir entre “mandar para o login” e “tentar renovar o token”.
+
+### 3. Autenticada, com permissão para a rota
+
+```bash
+curl -si -H "Authorization: Bearer tok-ana-lab" http://127.0.0.1:3000/api/perfil
+```
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":"u1","nome":"ana"}
+```
+
+### 4. Autenticada, sem permissão
+
+```bash
+curl -si -H "Authorization: Bearer tok-ana-lab" http://127.0.0.1:3000/api/admin/usuarios
+```
+
+```text
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"erro":"permissão insuficiente"}
+```
+
+Sem `WWW-Authenticate`: não há o que o cliente possa fazer com **essa** credencial. Com o token da `bia`, que tem o papel `admin`, a mesma rota devolve `{"usuarios":["ana","bia"]}`.
+
+<Callout tipo="dica">
+Num incidente, antes de qualquer hipótese, rode a chamada com `curl -si` (ou olhe a aba Network do navegador) e leia três coisas: o status, o `WWW-Authenticate` e quem respondeu. Um `403` com página HTML de um WAF ou do nginx não veio da sua API, e o log dela nem vai mostrar a requisição.
+</Callout>
+
+### A mesma coisa no Express
+
+No Express (aqui o 5.2.1, instalado com `npm install --save-exact express@5.2.1`), as duas etapas viram dois middlewares, e as regras de `autenticacao.ts` são reaproveitadas sem mudança, porque o `Request` do Express estende o `IncomingMessage`:
+
+```ts
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { autenticar, desafio, pode } from "./autenticacao.ts";
+import type { Usuario } from "./autenticacao.ts";
+
+const app = express();
+
+function exigirLogin(req: Request, res: Response, next: NextFunction) {
+  const usuario = autenticar(req);
+  if (typeof usuario === "string") {
+    res.set("WWW-Authenticate", desafio(usuario)).status(401).json({ erro: "autenticação necessária" });
+    return;
+  }
+  res.locals.usuario = usuario;
+  next();
+}
+
+function exigirPapel(papel: string) {
+  return (_req: Request, res: Response, next: NextFunction) => {
+    if (!pode(res.locals.usuario as Usuario, papel)) {
+      res.status(403).json({ erro: "permissão insuficiente" });
+      return;
+    }
+    next();
+  };
+}
+
+app.use("/api", exigirLogin);
+app.get("/api/perfil", (_req, res) => {
+  const usuario = res.locals.usuario as Usuario;
+  res.json({ id: usuario.id, nome: usuario.nome });
+});
+app.get("/api/admin/usuarios", exigirPapel("admin"), (_req, res) => {
+  res.json({ usuarios: ["ana", "bia"] });
+});
+
+app.listen(3000, "127.0.0.1", () => console.log("API (Express) em http://127.0.0.1:3000"));
+```
+
+Rodando as mesmas chamadas contra as duas versões, o resultado é idêntico:
+
+```text
+sem-token      perfil           401 Bearer realm="api"
+sem-token      admin/usuarios   401 Bearer realm="api"
+tok-inventado  perfil           401 Bearer realm="api", error="invalid_token"
+tok-inventado  admin/usuarios   401 Bearer realm="api", error="invalid_token"
+tok-ana-lab    perfil           200
+tok-ana-lab    admin/usuarios   403
+```
+
+A tabela foi gerada com `curl -s -o /dev/null -w '%{http_code} %header{www-authenticate}\n'` para cada combinação. Note a terceira e a quarta linha: com um token inválido, até a rota de admin responde `401`, não `403`. Enquanto a identidade não é conhecida, a pergunta de autorização nem chega a ser feita.
+
+## Resumo
+
+- **Autenticação** responde “quem é?”; **autorização**, “pode fazer isto?”. A primeira roda antes, num middleware; a segunda perto da regra de cada rota.
+- **401** = falta autenticação válida (credencial ausente ou recusada). A RFC 9110 exige o `WWW-Authenticate` com o desafio. O nome “Unauthorized” engana.
+- **403** = identidade conhecida (ou irrelevante) e acesso recusado. Repetir com a mesma credencial não muda nada.
+- **404** no lugar do 403 esconde a existência de um recurso, e a RFC permite.
+- No esquema `Bearer`, o desafio diferencia falta de credencial (sem `error`) de token recusado (`error="invalid_token"`).
+- “Estar logado” é ter uma credencial que passa no middleware **nesta** requisição.
+
+<NaReuniao
+  frases={[
+    "É 401, não 403: a API não reconheceu a credencial. Dar permissão não vai resolver; vamos ver se o token está chegando e se ainda está válido.",
+    "Esse 403 vem com HTML do WAF, não com o JSON da nossa API. Quem está recusando é o intermediário, antes de a requisição chegar no serviço.",
+    "Para pedido de outro usuário, vamos responder 404 em vez de 403, para não confirmar que o pedido existe.",
+  ]}
+  mitos={[
+    { mito: "401 quer dizer sem permissão.", verdade: "401 é não autenticado: a credencial faltou ou não vale. Sem permissão, com a identidade já conhecida, é 403." },
+    { mito: "O 401 é só um status; o header é opcional.", verdade: "A RFC 9110 obriga o servidor a mandar o WWW-Authenticate com pelo menos um desafio em toda resposta 401." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/basico/autenticacao-autorizacao"
+  perguntas={[
+    {
+      enunciado: "O usuário recebe 401 ao abrir o relatório. Um colega sugere dar a ele o papel de admin. O que você responde?",
+      alternativas: [
+        { texto: "Faz sentido: 401 é falta de permissão, e o papel resolve.", explicacao: "Esse é o mito do nome “Unauthorized”. O 401 é sobre autenticação: a API não reconheceu a credencial." },
+        { texto: "Antes, é preciso ver se a credencial chega e ainda vale: 401 é falta de autenticação válida, e papel não muda isso.", correta: true, explicacao: "Token expirado, header ausente ou credencial de outra API dão 401. Permissão só entra em jogo depois que a identidade é conhecida." },
+        { texto: "O 401 indica que o servidor está fora do ar; o papel não importa.", explicacao: "Servidor fora do ar não responde status nenhum, ou o proxy responde 502/503. Um 401 prova que alguém recebeu e recusou a credencial." },
+        { texto: "O jeito é trocar para 403, que o front já trata.", explicacao: "Trocar o status esconde a causa e quebra clientes que usam o 401 para mandar ao login ou renovar o token." },
+      ],
+    },
+    {
+      enunciado: "Segundo a RFC 9110, o que uma resposta 401 precisa ter?",
+      alternativas: [
+        { texto: "Um corpo JSON explicando o motivo.", explicacao: "O corpo é livre e opcional. O que a RFC exige é um header." },
+        { texto: "O header Location apontando para a página de login.", explicacao: "Location é de redirecionamento (3xx) e de 201. O 401 não redireciona." },
+        { texto: "O header WWW-Authenticate com pelo menos um desafio.", correta: true, explicacao: "É obrigatório: ele diz ao cliente como se autenticar, por exemplo Bearer realm=\"api\"." },
+      ],
+    },
+    {
+      enunciado: "GET /api/pedidos/981 é de outro cliente. A API quer impedir o acesso sem confirmar que o pedido existe. Qual status usar?",
+      alternativas: [
+        { texto: "404 Not Found.", correta: true, explicacao: "A RFC permite responder 404 no lugar de 403 para esconder a existência do recurso. Para quem pediu, o pedido simplesmente não existe." },
+        { texto: "401 Unauthorized.", explicacao: "O usuário está autenticado; um 401 faria o cliente achar que precisa logar de novo." },
+        { texto: "403 Forbidden, que é o único correto para falta de permissão.", explicacao: "403 é correto, mas confirma que o pedido 981 existe. Quando isso é informação sensível, o 404 é a escolha." },
+      ],
+    },
+    {
+      enunciado: "Uma requisição com token inválido chega na rota de admin. Qual status ela deve receber?",
+      alternativas: [
+        { texto: "403, porque a rota exige o papel admin.", explicacao: "A autorização nem chega a ser avaliada: sem identidade válida não há papel a conferir." },
+        { texto: "400, porque o token é inválido.", explicacao: "Na RFC 6750, 400 é para requisição malformada (invalid_request). Token expirado ou com assinatura inválida é invalid_token, com 401." },
+        { texto: "401 com WWW-Authenticate: Bearer ..., error=\"invalid_token\".", correta: true, explicacao: "A autenticação roda antes e falha. O código de erro diferencia esse caso da ausência de credencial." },
+      ],
+    },
+  ]}
+/>

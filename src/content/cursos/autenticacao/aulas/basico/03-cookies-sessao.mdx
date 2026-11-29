@@ -1,0 +1,408 @@
+---
+titulo: "Cookies e sessão no servidor"
+resumo: "O que é um cookie, o Set-Cookie e os atributos Domain, Path, Expires/Max-Age, Secure, HttpOnly e SameSite, o que cada um protege (e o que não protege), e uma sessão guardada no servidor, testada com o cookie jar do curl."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “o cookie não está indo”
+
+O login responde `200` e a aba Network mostra o `Set-Cookie` na resposta. A chamada seguinte, para outra rota da mesma API, toma `401`. O front jura que não mexeu em nada; o back jura que o cookie foi enviado. Os dois estão certos: o servidor **mandou** o cookie, e o navegador **decidiu** não devolvê-lo naquela requisição.
+
+Quem decide é o navegador, com base nos atributos que o próprio servidor escreveu no `Set-Cookie`. Saber ler esses atributos resolve a maior parte dos problemas de “sessão que cai”, e também é o que separa a frase “cookie é seguro” de uma decisão defensável.
+
+## O conceito: o servidor pede, o navegador guarda e devolve
+
+Um **cookie** é um par `nome=valor` que o servidor pede para o cliente guardar, no header `Set-Cookie` da resposta, e que o cliente devolve **sozinho**, no header `Cookie`, nas requisições seguintes que casarem com as regras do cookie:
+
+```text
+< HTTP/1.1 200 OK
+< Set-Cookie: sessao=fdbjamtI...; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600
+
+> GET /api/perfil HTTP/1.1
+> Cookie: sessao=fdbjamtI...
+```
+
+Na volta só vai `nome=valor`: os atributos são instruções para o navegador, e o servidor nunca os recebe de volta. Por isso, quando o cookie “some”, olhar o header `Cookie` da requisição que falhou diz pouco; é o `Set-Cookie` de quando ele foi criado que explica a decisão.
+
+### Os atributos
+
+As regras vêm da RFC 6265 e da revisão dela em andamento (a RFC 6265bis), que os navegadores já seguem; a referência prática é o MDN.
+
+| Atributo | O que faz | Armadilha |
+|---|---|---|
+| `Domain` | **Omitido**: o cookie é *host-only*, volta só para o host exato que o criou. **Com** `Domain=exemplo.com`: volta para `exemplo.com` e **todos os subdomínios** | Pôr `Domain` **amplia** o alcance. Omitir é o mais restritivo. Um site não pode definir cookie para outro domínio nem para um sufixo público como `com.br` |
+| `Path` | Volta só para caminhos que começam com esse prefixo, por segmento: `Path=/api` casa com `/api`, `/api/` e `/api/pedidos`, mas não com `/apis` nem com `/` | **Omitido**, vale o “diretório” da URL que criou o cookie: um login em `/conta/entrar` cria um cookie com caminho `/conta`, que não vai para `/api`. `Path` organiza, não protege |
+| `Expires` / `Max-Age` | Data de expiração / segundos até expirar. Com os dois, **`Max-Age` tem precedência**. `Max-Age=0` apaga o cookie | **Sem nenhum dos dois**, é um cookie “de sessão do navegador”, apagado quando ele encerra a sessão, o que, com “restaurar abas”, pode não acontecer nunca |
+| `Secure` | Só é enviado em requisições `https:`, e um site em `http:` não consegue criar um cookie `Secure` | Exceção: os navegadores ignoram a exigência de HTTPS para `localhost`. Por isso funciona no desenvolvimento e “quebra” num ambiente de homologação em HTTP |
+| `HttpOnly` | O JavaScript da página não consegue ler o cookie (`document.cookie` não o mostra) | O cookie **continua sendo enviado** em `fetch` e em formulários. Protege contra o **roubo** do cookie por XSS, não contra o uso dele |
+| `SameSite` | Controla se o cookie vai em requisições disparadas a partir de **outro site**. `Strict`: nunca. `Lax`: só em navegação de nível superior com método seguro (clicar num link, `GET`). `None`: sempre, e exige `Secure` | O padrão quando o atributo falta **não é igual em todo navegador**: o Chrome e os outros baseados em Chromium tratam como `Lax` (com uma tolerância para `POST` de nível superior nos dois primeiros minutos de vida do cookie); o Firefox e o Safari não adotaram esse padrão. Escreva sempre explícito |
+
+Dois detalhes que costumam passar despercebidos:
+
+- **“Site” não é “origem”.** Para o `SameSite`, `app.exemplo.com` e `api.exemplo.com` são o **mesmo site** (mesmo domínio registrável, `exemplo.com`), embora sejam **origens diferentes** para o CORS. Um front e uma API em subdomínios do mesmo domínio trocam cookies `SameSite=Lax` normalmente.
+- **Prefixo `__Host-`.** Um cookie chamado `__Host-sessao` só é aceito pelo navegador se vier com `Secure`, `Path=/` e **sem** `Domain`. É uma forma de garantir, pelo nome, que ninguém num subdomínio consiga sobrescrevê-lo.
+
+### Por que `HttpOnly` não resolve CSRF
+
+O cookie ser enviado **sozinho** é a força e a fraqueza dele. Se a usuária está logada na sua API e abre um site malicioso, esse site pode fazer o navegador **dela** disparar um `POST` para a sua API (um formulário escondido basta). O navegador anexa o cookie de sessão, e a API recebe uma requisição autenticada que a usuária nunca quis fazer. Isso é **CSRF** (*cross-site request forgery*).
+
+O atacante não precisa **ler** o cookie, só fazer o navegador **enviá-lo**. Por isso `HttpOnly` não ajuda em nada aqui. O CORS também não: ele impede o site malicioso de **ler a resposta**, mas a requisição já chegou e já teve efeito (a aula de [CORS](../../../redes/medio/cors/) do curso de Redes mostra essa diferença). O que funciona contra CSRF:
+
+- `SameSite=Lax` ou `Strict`, que impedem o cookie de ir num `POST` disparado de outro site;
+- um **token anti-CSRF**: um valor que a página legítima lê e manda num header ou campo, e que o site do atacante não tem como saber;
+- conferir o header `Origin` nas requisições que alteram dados.
+
+O nível médio compara essas defesas com a alternativa de mandar o token no header `Authorization`, que não é enviado sozinho e, por isso, não sofre CSRF, mas fica exposto a outro risco.
+
+### A sessão no servidor
+
+Com cookie de **sessão**, o valor do cookie é só um **identificador aleatório**; o estado (quem é o usuário, até quando vale) fica no servidor, em memória, no Redis ou no banco. As regras:
+
+- **O id precisa ser imprevisível**: gerado com `crypto.randomBytes`, com folga de entropia (o OWASP pede no mínimo 64 bits; o exemplo usa 256). Nunca um contador, nunca o id do usuário.
+- **Gere um id novo a cada login.** Reaproveitar um id que já existia antes do login permite a *session fixation*: o atacante planta um id conhecido no navegador da vítima e espera ela logar.
+- **A expiração vale no servidor.** O `Max-Age` é uma instrução para o navegador, e quem roubou o cookie não vai obedecê-la. O servidor guarda o `expiraEm` e recusa depois dele.
+- **Logout apaga a sessão no servidor**, e manda `Max-Age=0` para o navegador esquecer o cookie. Só o segundo passo não encerra nada: uma cópia do id continuaria valendo.
+
+A grande vantagem: revogar é apagar uma linha. A desvantagem: toda requisição consulta o armazenamento, e todas as réplicas da API precisam enxergar o **mesmo** armazenamento. Uma sessão num `Map` em memória, como no exemplo, só funciona com uma réplica.
+
+## A analogia: o guarda-volumes
+
+No guarda-volumes do museu, você entrega a mochila e recebe uma ficha com um número. A ficha não diz nada sobre você nem sobre a mochila: é só um número que aponta para uma prateleira lá dentro (a sessão no servidor). Quem tiver a ficha retira a mochila, por isso ela não pode ter um número fácil de adivinhar. Quando você retira a mochila (logout), o funcionário risca o número; uma cópia da ficha deixa de valer, porque a prateleira está vazia.
+
+Os atributos do cookie são as regras impressas no verso da ficha: “vale só neste prédio” (`Domain`), “só no andar térreo” (`Path`), “só até as 18h” (`Max-Age`), “não mostre a ninguém” (`HttpOnly`), “não aceite pedidos vindos de fora” (`SameSite`).
+
+## O diagrama: login, uso e logout
+
+```text
+ navegador / curl                                  API                       armazenamento
+       │ POST /conta/entrar {usuario, senha}        │                              │
+       │ ─────────────────────────────────────────▶ │ confere o hash (aula 02)     │
+       │                                            │ id = randomBytes(32) ──────▶ │ sessoes[id] = {ana, expiraEm}
+       │ 200  Set-Cookie: sessao=<id>; Path=/; ...  │                              │
+       │ ◀───────────────────────────────────────── │                              │
+       │                                            │                              │
+       │ GET /api/perfil   Cookie: sessao=<id>      │                              │
+       │ ─────────────────────────────────────────▶ │ sessoes[id]? ──────────────▶ │ {ana, expiraEm}
+       │ 200 {"usuario":"ana"}                      │                              │
+       │ ◀───────────────────────────────────────── │                              │
+       │                                            │                              │
+       │ POST /conta/sair  Cookie: sessao=<id>      │                              │
+       │ ─────────────────────────────────────────▶ │ apaga sessoes[id] ─────────▶ │ (vazio)
+       │ 200  Set-Cookie: sessao=; Max-Age=0        │                              │
+       │ ◀───────────────────────────────────────── │                              │
+```
+
+## Na prática: uma sessão em `node:http`
+
+Na mesma pasta do `senha.ts` da aula anterior, crie `api-sessao.ts`:
+
+```ts
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import { gerarHash, conferir } from "./senha.ts";
+
+type Sessao = { usuario: string; expiraEm: number };
+
+const DURACAO_SEGUNDOS = 60 * 60; // 1 hora
+const ATRIBUTOS = `Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${DURACAO_SEGUNDOS}`;
+
+// "Banco" de laboratório: um usuário, com o hash da aula de senhas.
+const usuarios = new Map<string, string>([["ana", await gerarHash("ana-senha-do-lab")]]);
+const HASH_DE_MENTIRA = await gerarHash(randomBytes(16).toString("hex"));
+// O estado da sessão mora AQUI, no servidor. O navegador só guarda o id.
+const sessoes = new Map<string, Sessao>();
+
+function lerCookies(req: IncomingMessage): Map<string, string> {
+  const cookies = new Map<string, string>();
+  for (const par of (req.headers.cookie ?? "").split(";")) {
+    const [nome, ...valor] = par.trim().split("=");
+    if (nome) cookies.set(nome, valor.join("="));
+  }
+  return cookies;
+}
+
+async function lerJson(req: IncomingMessage): Promise<Record<string, string>> {
+  let corpo = "";
+  for await (const pedaco of req) corpo += pedaco;
+  try {
+    return JSON.parse(corpo);
+  } catch {
+    return {};
+  }
+}
+
+function sessaoAtual(req: IncomingMessage): { id: string; sessao: Sessao } | null {
+  const id = lerCookies(req).get("sessao");
+  if (!id) return null;
+  const sessao = sessoes.get(id);
+  if (!sessao) return null;
+  if (sessao.expiraEm < Date.now()) {
+    sessoes.delete(id);
+    return null;
+  }
+  return { id, sessao };
+}
+
+function json(res: ServerResponse, status: number, corpo: unknown, cabecalhos: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...cabecalhos });
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+const servidor = createServer(async (req, res) => {
+  if (req.method === "POST" && req.url === "/conta/entrar") {
+    const { usuario, senha } = await lerJson(req);
+    const guardado = usuarios.get(usuario ?? "");
+    // Usuário inexistente também paga o custo do scrypt: o tempo não denuncia quem existe.
+    const senhaConfere = await conferir(senha ?? "", guardado ?? HASH_DE_MENTIRA);
+    if (!guardado || !senhaConfere) {
+      return json(res, 401, { erro: "usuário ou senha inválidos" }, { "WWW-Authenticate": 'Cookie realm="api"' });
+    }
+    const id = randomBytes(32).toString("base64url"); // 256 bits aleatórios: inviável de adivinhar
+    sessoes.set(id, { usuario, expiraEm: Date.now() + DURACAO_SEGUNDOS * 1000 });
+    return json(res, 200, { ok: true }, { "Set-Cookie": `sessao=${id}; ${ATRIBUTOS}` });
+  }
+
+  if (req.method === "POST" && req.url === "/conta/sair") {
+    const atual = sessaoAtual(req);
+    if (atual) sessoes.delete(atual.id); // apagar no servidor é o que encerra a sessão de verdade
+    return json(res, 200, { ok: true }, { "Set-Cookie": `sessao=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` });
+  }
+
+  if (req.method === "GET" && req.url === "/api/perfil") {
+    const atual = sessaoAtual(req);
+    if (!atual) {
+      return json(res, 401, { erro: "sessão ausente ou expirada" }, { "WWW-Authenticate": 'Cookie realm="api"' });
+    }
+    return json(res, 200, { usuario: atual.sessao.usuario, sessoesAtivas: sessoes.size });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:3000"));
+```
+
+O `Cookie realm="api"` no `WWW-Authenticate` é um esquema próprio: como você viu na aula 01, não existe esquema registrado para sessão em cookie, e a RFC exige o desafio em todo `401`. Rode com `node api-sessao.ts`.
+
+### 1. Login com cookie jar
+
+O `curl` só guarda e reenvia cookies se você pedir: `-c arquivo` grava os cookies recebidos (o *cookie jar*) e `-b arquivo` envia os que casarem com a requisição, seguindo as mesmas regras de `Domain`, `Path`, `Secure` e expiração de um navegador.
+
+```bash
+curl -si -c jar.txt -H 'Content-Type: application/json' \
+  -d '{"usuario":"ana","senha":"ana-senha-do-lab"}' http://127.0.0.1:3000/conta/entrar
+```
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+Set-Cookie: sessao=fdbjamtIyt-tdpzVtUkHs8pus1yNy4AbmwtUnTpJASY; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600
+
+{"ok":true}
+```
+
+(Sem as linhas `Date`, `Connection`, `Keep-Alive` e `Transfer-Encoding`, aqui e nas próximas.) O jar é um arquivo de texto, um cookie por linha:
+
+```bash
+cat jar.txt
+```
+
+```text
+# Netscape HTTP Cookie File
+# https://curl.se/docs/http-cookies.html
+# This file was generated by libcurl! Edit at your own risk.
+
+#HttpOnly_127.0.0.1	FALSE	/	TRUE	1795983344	sessao	fdbjamtIyt-tdpzVtUkHs8pus1yNy4AbmwtUnTpJASY
+```
+
+As colunas, separadas por tab: o host (com o prefixo `#HttpOnly_` quando o cookie é `HttpOnly`), se vale para subdomínios (`FALSE`: é *host-only*, porque não veio `Domain`), o caminho (`/`), se é `Secure` (`TRUE`), a expiração em segundos desde 1970 (o `Max-Age=3600` virou uma data absoluta), o nome e o valor.
+
+### 2. Usando a sessão
+
+```bash
+curl -s -b jar.txt http://127.0.0.1:3000/api/perfil
+curl -sv -b jar.txt http://127.0.0.1:3000/api/perfil 2>&1 | grep '^> Cookie'
+```
+
+```text
+{"usuario":"ana","sessoesAtivas":1}
+> Cookie: sessao=fdbjamtIyt-tdpzVtUkHs8pus1yNy4AbmwtUnTpJASY
+```
+
+Na segunda linha você vê o que de fato viajou: só `sessao=<id>`, sem atributo nenhum. O cookie é `Secure` e a URL é `http:`, e mesmo assim ele foi: o `curl`, como os navegadores, abre a exceção para `localhost` (e, no caso do `curl`, para `127.0.0.1`).
+
+### 3. Logout de verdade
+
+Guarde uma cópia do jar antes, para fazer o papel de quem roubou o cookie:
+
+```bash
+cp jar.txt copia-do-jar.txt
+curl -si -b jar.txt -c jar.txt -X POST http://127.0.0.1:3000/conta/sair | grep -i '^set-cookie'
+curl -s -b jar.txt http://127.0.0.1:3000/api/perfil
+curl -s -b copia-do-jar.txt http://127.0.0.1:3000/api/perfil
+```
+
+```text
+Set-Cookie: sessao=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0
+{"erro":"sessão ausente ou expirada"}
+{"erro":"sessão ausente ou expirada"}
+```
+
+O `Max-Age=0` fez o `curl` apagar o cookie do `jar.txt`, e a cópia também deixou de valer, porque a sessão não existe mais no servidor. Se o logout só mandasse o `Max-Age=0`, a terceira chamada responderia `200`.
+
+Uma senha errada, e um usuário que nem existe, recebem a mesma mensagem e levam o mesmo tempo, graças ao hash de mentira:
+
+```bash
+curl -si -H 'Content-Type: application/json' -d '{"usuario":"ana","senha":"chute"}' \
+  http://127.0.0.1:3000/conta/entrar | head -3
+curl -s -H 'Content-Type: application/json' -d '{"usuario":"ninguem","senha":"chute"}' \
+  -w '%{time_total}\n' http://127.0.0.1:3000/conta/entrar
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+WWW-Authenticate: Cookie realm="api"
+{"erro":"usuário ou senha inválidos"}
+0.285428
+```
+
+### 4. `Secure` fora do `localhost`
+
+Para ver o `Secure` agindo, chame a mesma API por um nome que não seja `localhost`. O `--resolve` faz o `curl` usar o nome `api.lab` apontando para `127.0.0.1`, sem mexer no DNS:
+
+```bash
+curl -s -c jar3.txt --resolve api.lab:3000:127.0.0.1 -H 'Content-Type: application/json' \
+  -d '{"usuario":"ana","senha":"ana-senha-do-lab"}' http://api.lab:3000/conta/entrar
+grep -c sessao jar3.txt
+curl -s -b jar3.txt --resolve api.lab:3000:127.0.0.1 http://api.lab:3000/api/perfil
+```
+
+```text
+{"ok":true}
+0
+{"erro":"sessão ausente ou expirada"}
+```
+
+O login deu certo e o servidor mandou o cookie, mas o `curl` o **descartou**: um cookie `Secure` recebido por `http:` de um host que não é `localhost` não é aceito. A chamada seguinte vai sem cookie e toma `401`. É o sintoma clássico de homologação em HTTP: “o login funciona, e logo depois dá 401”. No Chrome, a aba Network mostra o `Set-Cookie` com um aviso de que foi bloqueado, e a aba Application não lista o cookie.
+
+### 5. `Path` omitido
+
+Agora tire o `Path=/` da constante `ATRIBUTOS` (fica `HttpOnly; Secure; SameSite=Lax; Max-Age=...`), reinicie o servidor e repita o login e o perfil:
+
+```bash
+curl -si -c jar.txt -H 'Content-Type: application/json' \
+  -d '{"usuario":"ana","senha":"ana-senha-do-lab"}' http://127.0.0.1:3000/conta/entrar | grep -i '^set-cookie'
+grep sessao jar.txt
+curl -s -b jar.txt http://127.0.0.1:3000/api/perfil
+```
+
+```text
+Set-Cookie: sessao=vcc-K5PHy6m3b_qm9lr22E5dgtI7JOqiCEpNOoWOD4M; HttpOnly; Secure; SameSite=Lax; Max-Age=3600
+#HttpOnly_127.0.0.1	FALSE	/conta/	TRUE	1795983878	sessao	vcc-K5PHy6m3b_qm9lr22E5dgtI7JOqiCEpNOoWOD4M
+{"erro":"sessão ausente ou expirada"}
+```
+
+Sem `Path`, o cookie ficou preso ao diretório da URL de login (o `curl` grava `/conta/`; a RFC chama de `/conta`, e o efeito é o mesmo), e não vai para `/api/perfil`. Ninguém “perdeu” a sessão: ela está lá no servidor, esperando um cookie que nunca chega. Volte o `Path=/` antes de seguir.
+
+<Callout tipo="dica">
+No navegador, o equivalente do jar é a aba **Application → Cookies** do DevTools, com uma coluna para cada atributo. E na aba **Network**, ao clicar numa requisição, a seção de cookies mostra os que foram enviados e, com a opção de mostrar os filtrados, os que **não** foram e por quê (caminho, `Secure`, `SameSite`).
+</Callout>
+
+### A mesma coisa no Express
+
+No Express (5.2.1), o `res.cookie` monta o `Set-Cookie`. Atenção à unidade: lá o `maxAge` é em **milissegundos**, não em segundos como no header:
+
+```ts
+import express from "express";
+import { randomBytes } from "node:crypto";
+
+const app = express();
+
+app.post("/conta/entrar", (_req, res) => {
+  // ... conferir usuário e senha, criar a sessão no armazenamento ...
+  const id = randomBytes(32).toString("base64url");
+  res.cookie("sessao", id, {
+    path: "/",
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    maxAge: 60 * 60 * 1000, // no Express, maxAge é em MILISSEGUNDOS
+  });
+  res.json({ ok: true });
+});
+
+app.listen(3000, "127.0.0.1");
+```
+
+```text
+Set-Cookie: sessao=jTDGQopPq74UbLiRPK59lFqGQBOASgPA9Xv7_fDJnLk; Max-Age=3600; Path=/; Expires=Sun, 29 Nov 2026 20:22:30 GMT; HttpOnly; Secure; SameSite=Lax
+```
+
+O Express escreve `Max-Age` e `Expires` juntos; como o `Max-Age` tem precedência, o `Expires` só serve a clientes muito antigos. Para a sessão em si, o pacote mais comum é o `express-session`, com um armazenamento compartilhado (Redis, por exemplo) quando há mais de uma réplica.
+
+## Resumo
+
+- O servidor cria o cookie com `Set-Cookie`; o navegador o devolve **sozinho** no header `Cookie`, só como `nome=valor`, quando os atributos permitem.
+- `Domain` omitido = só o host exato; com `Domain`, vale também para subdomínios. `Path` casa por prefixo de segmento, e omitido vira o diretório da URL que criou o cookie.
+- `Max-Age` tem precedência sobre `Expires`; `Max-Age=0` apaga. `Secure` exige HTTPS, com exceção para `localhost`.
+- `HttpOnly` impede a leitura por JavaScript; o cookie continua sendo enviado. Contra CSRF valem `SameSite` e token anti-CSRF.
+- Sem `SameSite`, o Chromium assume `Lax`; Firefox e Safari, não. Escreva o atributo sempre.
+- Sessão no servidor: id aleatório e novo a cada login, expiração conferida no servidor, logout que apaga a sessão, armazenamento compartilhado entre réplicas.
+
+<NaReuniao
+  frases={[
+    "O servidor está mandando o cookie, mas o navegador não está devolvendo. Vamos olhar o Set-Cookie do login: Path, Domain e Secure decidem para onde ele volta.",
+    "Em homologação estamos em HTTP e o cookie é Secure, então o navegador descarta. Ou o ambiente vai para HTTPS, ou testamos por localhost.",
+    "HttpOnly protege o cookie de ser lido por um script injetado, mas não impede CSRF. Para isso precisamos de SameSite e de um token anti-CSRF nas rotas que alteram dados.",
+  ]}
+  mitos={[
+    { mito: "HttpOnly protege contra CSRF.", verdade: "HttpOnly só impede a leitura do cookie por JavaScript. No CSRF o atacante não lê o cookie, só faz o navegador enviá-lo; contra isso valem SameSite e token anti-CSRF." },
+    { mito: "Sem SameSite, todo navegador já trata o cookie como Lax.", verdade: "Esse padrão é do Chrome e dos navegadores baseados em Chromium. Firefox e Safari não o adotaram, então o atributo precisa ser explícito." },
+    { mito: "Logout é apagar o cookie no navegador.", verdade: "Com sessão no servidor, logout é apagar a sessão lá. Só o Max-Age=0 deixa qualquer cópia do id funcionando até expirar." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/basico/cookies-sessao"
+  perguntas={[
+    {
+      enunciado: "O login em POST /conta/entrar devolve Set-Cookie: sessao=abc; HttpOnly; Secure; SameSite=Lax, sem Path. A chamada a GET /api/perfil chega sem cookie. Por quê?",
+      alternativas: [
+        { texto: "O HttpOnly impede que o cookie seja enviado em chamadas de API.", explicacao: "HttpOnly só impede a leitura por JavaScript. O cookie continua sendo enviado normalmente." },
+        { texto: "O SameSite=Lax bloqueia o envio para rotas diferentes da do login.", explicacao: "SameSite trata de requisições vindas de outro site, não de caminhos diferentes no mesmo site." },
+        { texto: "Sem Path, o caminho do cookie vira /conta, e /api/perfil não casa com esse prefixo.", correta: true, explicacao: "O caminho padrão é o “diretório” da URL que criou o cookie. A correção é declarar Path=/ (ou o prefixo das rotas que precisam dele)." },
+      ],
+    },
+    {
+      enunciado: "Uma página com XSS executa código do atacante. O cookie de sessão é HttpOnly. O que o atacante ainda consegue fazer?",
+      alternativas: [
+        { texto: "Nada: com HttpOnly, a sessão está protegida.", explicacao: "O HttpOnly protege só contra a leitura do valor. O resto continua possível." },
+        { texto: "Fazer requisições à API a partir da página, que vão com o cookie, mas não consegue ler o valor do cookie.", correta: true, explicacao: "O navegador anexa o cookie aos fetch da própria página. O atacante usa a sessão enquanto o script roda, sem conseguir levá-la embora." },
+        { texto: "Ler o cookie pelo document.cookie e enviá-lo para outro servidor.", explicacao: "É justamente isso que o HttpOnly impede." },
+      ],
+    },
+    {
+      enunciado: "O Set-Cookie traz Expires para daqui a 30 dias e Max-Age=600. Quando o cookie expira?",
+      alternativas: [
+        { texto: "Em 30 dias, porque Expires é uma data absoluta e vence a disputa.", explicacao: "É o contrário: com os dois presentes, o Max-Age tem precedência." },
+        { texto: "Quando o navegador fechar, porque os dois atributos se anulam.", explicacao: "Os atributos não se anulam. Cookie de sessão do navegador é o que não tem nenhum dos dois." },
+        { texto: "Em 10 minutos, porque Max-Age tem precedência sobre Expires.", correta: true, explicacao: "Max-Age=600 são 600 segundos. O Expires fica para clientes antigos que não entendem Max-Age." },
+        { texto: "Nunca: atributos conflitantes fazem o navegador recusar o cookie.", explicacao: "O navegador aceita o cookie e aplica a regra de precedência." },
+      ],
+    },
+    {
+      enunciado: "Com sessão guardada no servidor, o que um logout precisa fazer para encerrar a sessão de verdade?",
+      alternativas: [
+        { texto: "Apagar a sessão no armazenamento do servidor e mandar Set-Cookie com Max-Age=0.", correta: true, explicacao: "Apagar no servidor invalida qualquer cópia do id; o Max-Age=0 faz o navegador esquecer o cookie." },
+        { texto: "Mandar Set-Cookie com Max-Age=0; o navegador apaga o cookie e a sessão acaba.", explicacao: "Quem tiver uma cópia do id (um cookie roubado, outra aba de outro dispositivo) continua entrando, porque a sessão ainda existe no servidor." },
+        { texto: "Trocar o atributo para SameSite=Strict, para o cookie não ser mais enviado.", explicacao: "SameSite não encerra sessão; só muda em que contexto o cookie é enviado." },
+      ],
+    },
+  ]}
+/>

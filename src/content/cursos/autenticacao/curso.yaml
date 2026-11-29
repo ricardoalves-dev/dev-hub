@@ -1,0 +1,13 @@
+titulo: "Autenticação em APIs: cookies, sessões e JWT"
+icone: "🔐"
+cor: "#C2410C"
+resumo: "Como uma API sabe quem você é: 401 × 403, senhas com hash lento, cookies e sessão, JWT por dentro e validado em Node + TypeScript, onde guardar o token no navegador e os ataques que a configuração certa fecha."
+esforco: "≈ 12 h"
+docOficial:
+  titulo: "MDN: Cookies HTTP"
+  url: "https://developer.mozilla.org/pt-BR/docs/Web/HTTP/Guides/Cookies"
+prerequisitos:
+  cursos:
+    - redes
+  conhecimentos:
+    - "Node.js com TypeScript no dia a dia"
