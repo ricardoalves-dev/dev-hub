@@ -2,6 +2,8 @@
 // Página do projeto final: README de projetos/<curso>/README.md renderizado (collection
 // `projetos`), card de download do .zip e passo a passo de uso da skill /avaliar-projeto.
 // A rota precisa bater com urlDoProjeto() e só existe para cursos com temProjeto().
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { getCollection, render, type CollectionEntry } from "astro:content";
 import Base from "../../../layouts/Base.astro";
 import { url, type CursoCatalogo } from "../../../lib/catalogo";
@@ -33,6 +35,8 @@ const pastaRaiz = `${curso.id}-projeto-final`;
 const arquivoZip = `${pastaRaiz}.zip`;
 const urlZip = url(`/downloads/${arquivoZip}`);
 const ultimaAula = curso.aulas[curso.aulas.length - 1];
+// Projeto em formato de laboratório de diagnóstico: tem cenários em projetos/<curso>/cenarios/.
+const ehLaboratorio = existsSync(path.join(process.cwd(), "projetos", curso.id, "cenarios"));
 ---
 
 <Base titulo={`Projeto final · ${curso.titulo}`} descricao={`Projeto final do curso ${curso.titulo}: ${titulo}.`}>
@@ -65,7 +69,9 @@ const ultimaAula = curso.aulas[curso.aulas.length - 1];
           <h2 id="baixar-titulo">Baixar projeto</h2>
           <p>
             Um <code>.zip</code> com a pasta <code>{pastaRaiz}/</code>: o <code>README.md</code>, um
-            <code>CLAUDE.md</code> e a skill em <code>.claude/skills/avaliar-projeto/</code>.
+            <code>CLAUDE.md</code> e a skill em <code>.claude/skills/avaliar-projeto/</code>{ehLaboratorio ? (
+              <>, além dos cenários do laboratório em <code>cenarios/</code> e do modelo de relatório em <code>diagnosticos/</code>.</>
+            ) : "."}
           </p>
           <a class="cta" href={urlZip} download={arquivoZip}>
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
@@ -90,8 +96,17 @@ git add .
 git commit -m "chore: iniciar projeto final"</code></pre>
             </li>
             <li>
-              <strong>Implemente etapa por etapa</strong>, seguindo o roadmap do README, na linguagem que preferir.
-              Faça commits pequenos: eles servem de evidência na avaliação.
+              {ehLaboratorio ? (
+                <>
+                  <strong>Resolva chamado por chamado</strong>, seguindo o roadmap do README: suba o cenário,
+                  investigue, registre o diagnóstico e aplique a correção. Faça o commit de cada etapa antes de avaliar.
+                </>
+              ) : (
+                <>
+                  <strong>Implemente etapa por etapa</strong>, seguindo o roadmap do README, na linguagem que preferir.
+                  Faça commits pequenos: eles servem de evidência na avaliação.
+                </>
+              )}
             </li>
             <li>
               <strong>Rode a avaliação</strong> no Claude Code, aberto na pasta do projeto, ao terminar cada etapa:
