@@ -67,7 +67,7 @@ prerequisitos:
 
 O público já programa: não explique terminal, variável ou HTTP básico; declare o que é pré-requisito no `curso.yaml`. Ordem das seções:
 
-**Problema → Conceito → Analogia** (quando ajuda) **→ Diagrama** (quando ajuda) **→ Exemplo real** (código executável) **→ Resumo → Quiz**.
+**Problema → Conceito → Analogia** (quando ajuda) **→ Diagrama** (quando ajuda) **→ Exemplo real** (código executável) **→ Resumo → Como dizer numa reunião** (opcional, `<NaReuniao>`) **→ Quiz**.
 
 Regras:
 
@@ -82,6 +82,7 @@ Importe os componentes no topo do MDX (o caminho relativo depende da profundidad
 ```mdx
 import Callout from "../../../../../components/Callout.astro";
 import Evolucao from "../../../../../components/Evolucao.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
 import Quiz from "../../../../../components/Quiz.astro";
 ```
 
@@ -99,6 +100,20 @@ import Quiz from "../../../../../components/Quiz.astro";
 >
 O que se ganha com a troca.
 </Evolucao>
+```
+
+**`<NaReuniao frases={[...]} mitos={[...]} />`** é uma seção opcional, logo antes do `<Quiz>` (sem heading; o componente já tem título), com frases prontas para usar numa reunião de trabalho. `frases` é obrigatório e deve ter de 2 a 4 itens; `mitos` é opcional, com até 3 itens `{ mito, verdade }`. O build falha se esses limites forem violados:
+
+```mdx
+<NaReuniao
+  frases={[
+    "O serviço responde, mas a latência subiu: vamos checar DNS antes de culpar a aplicação.",
+    "Essa porta está filtrada no firewall, não fechada no servidor.",
+  ]}
+  mitos={[
+    { mito: "Se o ping funciona, a aplicação está no ar.", verdade: "O ping só prova que há rota ICMP até o host." },
+  ]}
+/>
 ```
 
 **`<Quiz id="<id da aula>" perguntas={[...]} />`** fecha a aula. Cada pergunta tem `enunciado` e `alternativas` com `texto`, `explicacao` (em todas) e `correta: true` em exatamente uma. O build valida isso e falha se estiver errado. Use 3 a 4 perguntas, varie a posição da correta, não faça a correta sempre a mais longa e use distratores plausíveis (erros reais):
