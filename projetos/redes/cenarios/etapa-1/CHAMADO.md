@@ -2,9 +2,9 @@
 
 ## O que chegou
 
-> Oi! Subi a API com o compose do projeto e o front não conecta: a tela mostra "Não foi possível falar com a API" e o console do navegador acusa falha de conexão em `http://localhost:8080`. Pedi para outro serviço da mesma rede do compose chamar a API e também não deu. O estranho é que o contêiner está de pé: `docker compose ps` mostra a `api` como `Up`, ninguém reiniciou nada e os logs não têm nenhum erro. Não mexemos no compose. Consegue dar uma olhada?
+> Oi! Subi a API com o compose do projeto e o cliente não conecta: ele registra "Não foi possível falar com a API" e acusa falha de conexão em `http://localhost:8080`. Pedi para outro serviço da mesma rede do compose chamar a API e também não deu. O estranho é que o contêiner está de pé: `docker compose ps` mostra a `api` como `Up`, ninguém reiniciou nada e os logs não têm nenhum erro. Não mexemos no compose. Consegue dar uma olhada?
 
-O esperado: qualquer serviço da rede do cenário (e o front, pela porta publicada no seu computador) recebe `200` de `GET /health` na API.
+O esperado: qualquer serviço da rede do cenário (e o cliente, pela porta publicada no seu computador) recebe `200` de `GET /health` na API.
 
 ## Como subir
 
@@ -19,6 +19,8 @@ As ferramentas de diagnóstico (`curl`, `dig`, `ss`, `tcpdump`, `openssl` e outr
 ```sh
 docker compose exec ferramentas bash
 ```
+
+Cada contêiner tem a sua própria pilha de rede. Para ver em que endereço e porta um serviço está escutando, rode o comando dentro dele (`docker compose exec <serviço> ...`), não no seu computador.
 
 Para derrubar tudo ao final: `docker compose down`.
 
