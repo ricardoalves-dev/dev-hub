@@ -31,7 +31,7 @@
 
 ---
 
-### Tarefa 1: Verificações automáticas do laboratório
+### Task 1: Verificações automáticas do laboratório
 
 **Files:**
 - Create: `src/lib/laboratorio.ts`
@@ -46,7 +46,7 @@
 - [ ] **Passo 4:** `npm test`; esperado: PASSA (os casos do repositório são pulados até existir `projetos/redes`).
 - [ ] **Passo 5:** commit `test: verificações de imagens e vazamento do laboratório`.
 
-### Tarefa 2: Componente `<NaReuniao>`
+### Task 2: Componente `<NaReuniao>`
 
 **Files:**
 - Create: `src/components/NaReuniao.astro`
@@ -60,7 +60,7 @@
 - [ ] **Passo 3:** `npm run check`; esperado: PASSA.
 - [ ] **Passo 4:** commit `feat: componente NaReuniao`.
 
-### Tarefa 3: Infraestrutura comum dos cenários
+### Task 3: Infraestrutura comum dos cenários
 
 **Files:**
 - Create: `laboratorios/redes/comum/servidor.js`, `laboratorios/redes/comum/entrypoint.sh`, `laboratorios/testar-etapa.sh`, `.github/workflows/laboratorios.yml`
@@ -102,7 +102,7 @@ Passos de cada tarefa:
 
 O CHAMADO da etapa 7 (Tarefa 10) instrui a usar a CA em `/lab/ca.crt` dentro do `ferramentas`. O da etapa 6 (Tarefa 9) pede para abrir `http://localhost:8081` no navegador e olhar o console.
 
-### Tarefa 12: Projeto final `projetos/redes/`
+### Task 12: Projeto final `projetos/redes/`
 
 **Files:**
 - Create: `projetos/redes/README.md`, `projetos/redes/CLAUDE.md`, `projetos/redes/diagnosticos/MODELO.md`, `projetos/redes/.claude/skills/avaliar-projeto/SKILL.md`
@@ -114,7 +114,7 @@ O CHAMADO da etapa 7 (Tarefa 10) instrui a usar a CA em `/lab/ca.crt` dentro do 
 - [ ] **Passo 4:** `npm test && npm run check`; esperado: PASSA, e `dist/downloads/redes-projeto-final.zip` existe sem a pasta `laboratorios/`.
 - [ ] **Passo 5:** commit `feat(redes): projeto final em formato de laboratório`.
 
-### Tarefa 13: Curso, ambientação e nível básico
+### Task 13: Curso, ambientação e nível básico
 
 **Files:**
 - Create: `src/content/cursos/redes/curso.yaml`, `aulas/ambientacao.mdx`, `aulas/basico/01-camadas.mdx`, `02-ip-portas-localhost.mdx`, `03-dns.mdx`, `04-tcp-udp.mdx`
@@ -128,7 +128,7 @@ O CHAMADO da etapa 7 (Tarefa 10) instrui a usar a CA em `/lab/ca.crt` dentro do 
 - [ ] **Passo 2:** `npm test && npm run check`; esperado: PASSA.
 - [ ] **Passo 3:** commit `feat(redes): curso, ambientação e nível básico`.
 
-### Tarefa 14: Nível médio
+### Task 14: Nível médio
 
 **Files:** `aulas/medio/01-http-por-dentro.mdx`, `02-https-tls.mdx`, `03-cors.mdx`, `04-http2-http3.mdx`
 
@@ -137,7 +137,7 @@ O CHAMADO da etapa 7 (Tarefa 10) instrui a usar a CA em `/lab/ca.crt` dentro do 
 - Última aula com retrospectiva do nível.
 - [ ] **Passo 1:** escrever. **Passo 2:** `npm test && npm run check` passa. **Passo 3:** commit `feat(redes): nível médio`.
 
-### Tarefa 15: Nível avançado
+### Task 15: Nível avançado
 
 **Files:** `aulas/avancado/01-proxy-reverso-load-balancer.mdx`, `02-firewall-nat-redes-privadas.mdx`, `03-diagnostico-por-camadas.mdx`, `04-tcpdump-wireshark.mdx`
 
@@ -145,7 +145,7 @@ O CHAMADO da etapa 7 (Tarefa 10) instrui a usar a CA em `/lab/ca.crt` dentro do 
 - 03 apresenta o roteiro por camadas (DNS → TCP → TLS → HTTP → aplicação), com o comando e a saída que confirma ou descarta cada camada, e é a ponte para o projeto final (`../../projeto/`).
 - [ ] **Passo 1:** escrever. **Passo 2:** `npm test && npm run check` passa. **Passo 3:** commit `feat(redes): nível avançado`.
 
-### Tarefa 16: Documentação e ligações
+### Task 16: Documentação e ligações
 
 **Files:**
 - Modify: `README.md`, `CONTRIBUTING.md`, `src/content/cursos/docker/curso.yaml`
