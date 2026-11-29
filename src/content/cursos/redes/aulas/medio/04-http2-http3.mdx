@@ -1,0 +1,248 @@
+---
+titulo: "HTTP/2 e HTTP/3"
+resumo: "O que o HTTP/2 mudou em relação ao HTTP/1.1 (multiplexação numa conexão só, headers comprimidos), por que o bloqueio de cabeça de fila do TCP levou ao HTTP/3 sobre QUIC e UDP, como cliente e servidor combinam a versão e quando a troca de versão não acelera nada. Fecha o nível médio."
+duracao: "35 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “vamos ligar o HTTP/2 que resolve”
+
+O painel está lento e alguém sugere: “é só habilitar HTTP/2 no balanceador”. Outra pessoa leu que o HTTP/3 “usa UDP, então é mais rápido e menos confiável”. Uma terceira pergunta se o gRPC vai funcionar atrás do proxy novo, que “suporta HTTP/2”.
+
+As três frases misturam coisas verdadeiras e falsas. Para separar, é preciso saber qual problema cada versão resolveu, qual problema ela **não** resolve e onde, no caminho entre o navegador e o seu código, cada versão de fato está em uso.
+
+## O conceito: o mesmo HTTP, transportes diferentes
+
+As três versões têm a **mesma semântica**: os métodos, status e headers da [aula de HTTP por dentro](../http-por-dentro/) são os mesmos. O que muda é **como** as mensagens viajam.
+
+### O limite do HTTP/1.1
+
+No HTTP/1.1, uma conexão carrega **uma requisição de cada vez**: a próxima só sai depois que a resposta anterior terminou. Se uma resposta é lenta, as que vêm atrás esperam. Esse é o **bloqueio de cabeça de fila** (*head-of-line blocking*) na camada HTTP.
+
+A saída foi abrir várias conexões: os navegadores usam até seis por servidor. Daí vieram as gambiarras da época: espalhar arquivos por vários subdomínios (*domain sharding*) para ganhar mais conexões, juntar imagens em *sprites*, concatenar todo o JavaScript num arquivo só. E cada requisição repete, em texto, headers quase idênticos (cookies, `User-Agent`), que somam bastante em páginas com centenas de recursos.
+
+### HTTP/2: muitas conversas numa conexão
+
+O HTTP/2 mantém **uma única conexão TCP** por servidor e divide cada requisição e resposta em **quadros** (*frames*) binários, marcados com o número de um **stream**. Os quadros de streams diferentes se intercalam na mesma conexão: é a **multiplexação**. Dezenas de requisições ficam em andamento ao mesmo tempo, e uma resposta lenta não segura as outras.
+
+Além disso:
+
+- os headers são **comprimidos** (HPACK): o que se repete entre requisições vai como uma referência curta;
+- a versão é combinada **durante o handshake TLS**, pela extensão **ALPN**: o cliente oferece `h2,http/1.1` e o servidor escolhe. Navegadores só usam HTTP/2 sobre TLS; HTTP/2 sem TLS (`h2c`) aparece entre servidores, por exemplo no gRPC;
+- o *server push*, em que o servidor mandava recursos antes de serem pedidos, foi abandonado pelos navegadores.
+
+### O problema que sobrou: a cabeça de fila do TCP
+
+O TCP entrega bytes **em ordem** (você viu isso na [aula de TCP e UDP](../../basico/tcp-udp/)). Se um pacote se perde, tudo o que chegou depois dele fica parado no kernel até a retransmissão chegar. Para o TCP, não existem streams: são só bytes. Então, no HTTP/2, **um pacote perdido trava todos os streams** daquela conexão, inclusive os que não tinham nada a ver com ele.
+
+Numa rede boa, isso quase não aparece. Numa rede móvel com perda, o HTTP/2 com uma conexão pode se sair **pior** que o HTTP/1.1 com seis: lá, a perda trava uma conexão e as outras cinco seguem.
+
+### HTTP/3: QUIC sobre UDP
+
+O HTTP/3 troca o TCP pelo **QUIC**, um protocolo de transporte que roda sobre **UDP**. O UDP é só o envelope: o QUIC implementa por conta própria o que o TCP fazia (confirmação, retransmissão, controle de congestionamento), então o HTTP/3 é tão confiável quanto o HTTP/2. As diferenças:
+
+- **Streams independentes no transporte.** O QUIC sabe a que stream cada pacote pertence. Uma perda atrasa só aquele stream; os outros continuam sendo entregues.
+- **Handshake combinado.** O TLS 1.3 é parte do QUIC: transporte e criptografia são combinados na mesma ida e volta. Uma conexão nova gasta **1 RTT** antes do primeiro byte de HTTP, contra 2 do TCP + TLS 1.3 (veja a [aula de HTTPS e TLS](../https-tls/)). Em reconexões, o 0-RTT existe, com a mesma ressalva de replay.
+- **Migração de conexão.** A conexão é identificada por um ID, não pelo par IP e porta. O celular que troca do Wi-Fi para o 4G continua a mesma conexão, sem refazer handshake.
+- **Quase tudo cifrado**, inclusive boa parte dos cabeçalhos do próprio transporte, o que impede equipamentos no caminho de mexer no protocolo.
+
+Por que UDP, e não um protocolo novo sobre IP? Porque a internet está cheia de firewalls e NATs que só deixam passar TCP e UDP. Um protocolo de transporte novo não atravessaria. Pelo mesmo motivo, há redes corporativas que bloqueiam UDP na porta 443, e por isso todo cliente HTTP/3 sabe **voltar para o HTTP/2** sobre TCP.
+
+### Como o cliente descobre o HTTP/3
+
+O QUIC não usa a conexão TCP, então não há ALPN do TCP para negociar. O cliente descobre de dois jeitos:
+
+- o servidor anuncia, numa resposta HTTP/1.1 ou HTTP/2, o header `Alt-Svc: h3=":443"`, e o cliente passa a tentar QUIC nas próximas conexões;
+- o DNS publica um registro do tipo **HTTPS** com `alpn="h3,h2"`, e o cliente já pode tentar QUIC na primeira.
+
+Por isso é comum o primeiro acesso a um site ir em HTTP/2 e os seguintes em HTTP/3.
+
+### Onde cada versão vale
+
+A versão é combinada **por conexão**, salto a salto. O navegador pode falar HTTP/3 com a CDN, a CDN falar HTTP/2 com o balanceador e o balanceador falar HTTP/1.1 com a sua aplicação. Habilitar HTTP/2 “no balanceador” melhora o trecho entre o cliente e o balanceador, não o resto. E o gRPC, que depende de recursos do HTTP/2, precisa de HTTP/2 **em todos os saltos** até o servidor gRPC.
+
+## A analogia: a estrada e os comboios
+
+O HTTP/1.1 é uma estrada de mão única por caminhão: cada caminhão (requisição) ocupa a pista até chegar, e para andar mais rápido você abre seis estradas paralelas. O HTTP/2 é uma estrada só, em que as cargas de vários pedidos andam misturadas em comboio, cada caixa etiquetada com o pedido dela. Ótimo, até um caminhão quebrar: como a estrada exige que tudo chegue na ordem, o comboio inteiro para atrás dele, inclusive as caixas de outros pedidos.
+
+O HTTP/3 é uma estrada com várias faixas independentes, uma por pedido: o caminhão quebrado trava a faixa dele, e as outras seguem. E a cancela do pedágio (o handshake) virou uma só, em vez de duas.
+
+## O diagrama: três versões, uma perda
+
+```text
+ HTTP/1.1: até 6 conexões TCP, uma requisição por vez em cada
+   conexão 1: [ GET /a ......... resposta a ][ GET /d ... ]
+   conexão 2: [ GET /b ... resposta b ][ GET /e ... ]
+   conexão 3: [ GET /c ... ✗ perda ... espera ... resposta c ]   ← só ela trava
+
+ HTTP/2: 1 conexão TCP, streams intercalados
+   TCP: [a1][b1][c1][a2][✗][b2][c2][a3] ...
+                         └─ perda: o TCP segura b2, c2, a3... até a retransmissão
+                            todos os streams param
+
+ HTTP/3: 1 conexão QUIC (sobre UDP), streams independentes
+   QUIC: [a1][b1][c1][a2][✗][b2][c2][a3] ...
+                         └─ perda em a2: só o stream "a" espera;
+                            b2, c2 seguem para a aplicação
+```
+
+## Na prática: vendo a versão e a multiplexação
+
+Abra o kit:
+
+```bash
+docker run --rm -it nicolaka/netshoot:v0.16
+```
+
+### 1. A negociação por ALPN
+
+```bash
+curl -sv -o /dev/null https://example.com 2>&1 | grep -E 'ALPN|using HTTP|OPENED|^> GET|^< HTTP'
+```
+
+```text
+* ALPN: curl offers h2,http/1.1
+* ALPN: server accepted h2
+* using HTTP/2
+* [HTTP/2] [1] OPENED stream for https://example.com/
+> GET / HTTP/2
+< HTTP/2 200
+```
+
+Dentro do handshake TLS, o curl ofereceu `h2` e `http/1.1` e o servidor escolheu `h2`. A requisição virou o **stream 1** da conexão. O curl continua imprimindo `> GET / HTTP/2` para você ler, mas o que viaja são quadros binários, com os headers comprimidos.
+
+### 2. O anúncio do HTTP/3
+
+```bash
+curl -sI https://example.com | grep -iE '^HTTP|alt-svc'
+```
+
+```text
+HTTP/2 200
+alt-svc: h3=":443"; ma=86400
+```
+
+O servidor avisa: “também falo HTTP/3 (`h3`) na porta 443, e você pode lembrar disso por 86.400 segundos (`ma`, *max age*)”. O mesmo aviso pode vir pelo DNS:
+
+```bash
+dig @1.1.1.1 +short example.com HTTPS
+```
+
+```text
+1 . alpn="h3,h2" ipv4hint=104.20.23.154,172.66.147.243 ipv6hint=2606:4700:10::6814:179a,2606:4700:10::ac42:93f3
+```
+
+O registro HTTPS diz, antes de qualquer conexão, quais protocolos o site aceita (`h3,h2`) e já sugere os IPs. Aqui a consulta foi direto ao resolvedor `1.1.1.1`: alguns resolvedores locais, como o do Docker Desktop, não repassam esse tipo de registro e respondem vazio.
+
+O `curl` do kit não foi compilado com suporte a HTTP/3, então não dá para usá-lo aqui. Para ver o HTTP/3 de verdade, abra `https://example.com` no navegador com as ferramentas do desenvolvedor, aba **Network**, e ative a coluna **Protocol** (clique com o botão direito no cabeçalho da tabela). Recarregue a página: a coluna mostra `h3` quando o navegador usou QUIC e `h2` quando caiu no TCP (por exemplo, no primeiro acesso ou numa rede que bloqueia UDP na 443).
+
+### 3. Multiplexação: quatro requisições, quantas conexões?
+
+O `--parallel` faz o curl disparar as quatro URLs ao mesmo tempo (o `[1-4]` gera `?1` a `?4`). O `-w` mostra, para cada uma, a versão, se ela abriu uma conexão nova e a porta local, que identifica a conexão:
+
+```bash
+for v in --http1.1 --http2; do
+  echo "== $v"
+  curl -s $v --parallel -o /dev/null -o /dev/null -o /dev/null -o /dev/null \
+    -w 'HTTP/%{http_version}  conexoes novas: %{num_connects}  porta local: %{local_port}\n' \
+    'https://example.com/?[1-4]'
+done
+```
+
+Saída (as portas e a ordem das linhas variam):
+
+```text
+== --http1.1
+HTTP/1.1  conexoes novas: 1  porta local: 56954
+HTTP/1.1  conexoes novas: 1  porta local: 56994
+HTTP/1.1  conexoes novas: 1  porta local: 56970
+HTTP/1.1  conexoes novas: 1  porta local: 56980
+== --http2
+HTTP/2  conexoes novas: 1  porta local: 57010
+HTTP/2  conexoes novas: 0  porta local: 57010
+HTTP/2  conexoes novas: 0  porta local: 57010
+HTTP/2  conexoes novas: 0  porta local: 57010
+```
+
+Com HTTP/1.1, quatro requisições simultâneas precisaram de **quatro conexões** (quatro portas locais, quatro handshakes TCP e TLS). Com HTTP/2, **uma** conexão (a porta `57010`) carregou as quatro como streams paralelos. Compare com o keep-alive da [aula de HTTP por dentro](../http-por-dentro/): lá, a conexão era reaproveitada, mas uma requisição depois da outra.
+
+Digite `exit` para sair do kit.
+
+## Resumo
+
+- HTTP/1.1, HTTP/2 e HTTP/3 têm a mesma semântica (métodos, status, headers); muda o transporte das mensagens.
+- **HTTP/1.1**: uma requisição por vez por conexão; navegadores abrem até seis conexões por servidor.
+- **HTTP/2**: uma conexão TCP, streams multiplexados, headers comprimidos, versão negociada por **ALPN** no TLS. Mas uma perda de pacote no TCP trava **todos** os streams.
+- **HTTP/3**: HTTP sobre **QUIC**, que roda sobre UDP e é confiável por conta própria; perda trava só o stream afetado, o handshake de transporte e TLS sai em 1 RTT e a conexão sobrevive à troca de rede.
+- O HTTP/3 é descoberto por `Alt-Svc` ou pelo registro DNS HTTPS, e o cliente volta para o HTTP/2 se o UDP estiver bloqueado.
+- A versão vale **por salto**: habilitar HTTP/2 no balanceador não muda o que ele fala com a aplicação, e não acelera um backend lento.
+
+## Retrospectiva do nível médio
+
+**O que você domina agora:**
+
+- Ler uma requisição e uma resposta HTTP no `curl -v`, sabendo o que cada método promete (seguro, idempotente) e o que cada status quer dizer, inclusive 401 × 403 e 301 × 308.
+- Validar um certificado com `openssl s_client -servername`, ler a cadeia e dizer se o problema é nome, validade, intermediária faltando ou raiz desconhecida, e onde se corrige cada um.
+- Explicar o que o HTTPS esconde e o que não esconde (SNI, DNS, IPs).
+- Diagnosticar um erro de CORS pela aba Network e por um preflight no `curl`, sabendo que o CORS protege o usuário e não a API.
+- Dizer o que o HTTP/2 e o HTTP/3 mudam, onde ajudam e onde não fazem diferença.
+
+**O que o nível avançado vai melhorar:**
+
+- Hoje você fala direto com o servidor. No avançado, entra o **proxy reverso e o balanceador**: quem termina o TLS, de onde vêm o `502` e o `504` e por que a aplicação vê o IP do proxy (e o `X-Forwarded-For`).
+- Hoje um firewall é uma regra de `iptables` num container. No avançado, você entende **NAT, IPs privados e públicos** e porta bloqueada no caminho real.
+- Hoje cada aula traz o comando certo. No avançado, você monta um **método de diagnóstico por camadas** para investigar sem chutar, e lê os pacotes com `tcpdump` e Wireshark para ver o que realmente trafegou.
+
+<NaReuniao
+  frases={[
+    "Habilitar HTTP/2 no balanceador melhora a conexão do navegador até ele; o tempo até o primeiro byte está alto porque o backend demora, e isso a versão do HTTP não muda.",
+    "O HTTP/3 roda sobre QUIC, que é confiável como o TCP; o UDP é só o envelope. Se a rede do cliente bloquear UDP na 443, o navegador volta para o HTTP/2 sozinho.",
+    "Para o gRPC funcionar, precisamos de HTTP/2 em todos os saltos até o serviço, não só na borda.",
+  ]}
+  mitos={[
+    { mito: "HTTP/2 deixa tudo mais rápido sozinho.", verdade: "Ele ajuda quando há muitas requisições pequenas numa conexão com latência. Não acelera um backend lento nem um download grande, vale só no trecho em que está habilitado e, em redes com perda, pode perder para o HTTP/1.1 por causa do bloqueio de cabeça de fila do TCP." },
+    { mito: "HTTP/3 usa UDP, então pode perder dados.", verdade: "O QUIC faz confirmação e retransmissão por conta própria. A entrega é tão confiável quanto no TCP; o que muda é que uma perda atrasa só o stream afetado." },
+  ]}
+/>
+
+<Quiz
+  id="redes/medio/http2-http3"
+  perguntas={[
+    {
+      enunciado: "Numa rede móvel com 2% de perda de pacotes, um site com HTTP/2 carrega mais devagar que a versão antiga com HTTP/1.1. Qual é a explicação mais provável?",
+      alternativas: [
+        { texto: "O HTTP/2 não comprime headers, e o volume extra pesa na rede móvel.", explicacao: "O HTTP/2 comprime headers com HPACK. O problema aqui é a perda, não o volume." },
+        { texto: "Com uma conexão TCP só, cada perda trava todos os streams até a retransmissão; com seis conexões, a perda trava só uma.", correta: true, explicacao: "É o bloqueio de cabeça de fila do TCP. O HTTP/3 resolve isso com streams independentes no QUIC." },
+        { texto: "O HTTP/2 faz um handshake TLS a mais por requisição.", explicacao: "Pelo contrário: com uma conexão só, o handshake acontece uma vez para todas as requisições." },
+      ],
+    },
+    {
+      enunciado: "Por que o HTTP/3 roda sobre UDP, e não sobre um protocolo de transporte novo direto sobre o IP?",
+      alternativas: [
+        { texto: "Porque o UDP já é confiável e dispensa retransmissão.", explicacao: "O UDP não confirma nem retransmite nada. Quem faz isso é o QUIC, por cima dele." },
+        { texto: "Porque o UDP é cifrado por padrão.", explicacao: "O UDP não cifra nada. A criptografia vem do TLS 1.3, embutido no QUIC." },
+        { texto: "Porque firewalls e NATs da internet só deixam passar protocolos conhecidos, como TCP e UDP.", correta: true, explicacao: "Um protocolo novo sobre IP seria barrado em boa parte das redes. Sobre UDP, o QUIC atravessa, e implementa a confiabilidade por conta própria." },
+      ],
+    },
+    {
+      enunciado: "Quatro requisições paralelas com curl --http2 mostram a mesma porta local e num_connects 1, 0, 0, 0. O que isso indica?",
+      alternativas: [
+        { texto: "As quatro requisições foram multiplexadas como streams numa única conexão TCP.", correta: true, explicacao: "Mesma porta local, uma conexão nova só: as outras três usaram a conexão já aberta, em paralelo." },
+        { texto: "Três requisições falharam e só a primeira chegou ao servidor.", explicacao: "num_connects 0 quer dizer que a requisição reaproveitou uma conexão existente, não que falhou." },
+        { texto: "O curl caiu para HTTP/1.1 com keep-alive e mandou uma requisição depois da outra.", explicacao: "O http_version mostraria 1.1. E o keep-alive serializa as requisições; aqui elas foram paralelas." },
+        { texto: "O servidor usou HTTP/3, que reaproveita conexões entre portas.", explicacao: "O curl do kit nem suporta HTTP/3, e a versão foi forçada para HTTP/2." },
+      ],
+    },
+    {
+      enunciado: "Uma API tem tempo até o primeiro byte de 2 s porque cada requisição faz uma consulta pesada no banco. O time propõe migrar a borda para HTTP/3. O que esperar?",
+      alternativas: [
+        { texto: "Uma queda grande no tempo de resposta, porque o QUIC elimina a latência de rede.", explicacao: "O QUIC economiza idas e voltas na conexão, alguns milissegundos. Os 2 s estão no banco." },
+        { texto: "Um aumento de erros, porque o UDP perde dados.", explicacao: "O QUIC é confiável. O risco real é UDP bloqueado em algumas redes, e aí o cliente volta para o HTTP/2." },
+        { texto: "Pouca diferença: o gargalo é o processamento no servidor, que a versão do HTTP não muda.", correta: true, explicacao: "HTTP/2 e HTTP/3 otimizam o transporte entre cliente e borda. Um backend lento continua lento." },
+      ],
+    },
+  ]}
+/>

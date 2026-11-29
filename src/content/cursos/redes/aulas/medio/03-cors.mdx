@@ -1,0 +1,383 @@
+---
+titulo: "CORS"
+resumo: "Por que o navegador bloqueia uma chamada que no Postman funciona: a política de mesma origem, requisições simples e preflight, os headers Access-Control-* e por que o CORS protege o usuário, não a sua API. Com um front e uma API locais e o preflight reproduzido no curl."
+duracao: "40 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “no Postman funciona”
+
+O front em `http://localhost:5173` chama a API em `http://localhost:3000` e o console do navegador fica vermelho:
+
+```text
+Access to fetch at 'http://localhost:3000/pedidos' from origin 'http://localhost:5173'
+has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present
+on the requested resource.
+```
+
+O backend testa a mesma rota no Postman e recebe `200`. A conclusão da reunião costuma ser uma de duas: “é bug do front” ou “libera o CORS com `*` e pronto”. Nenhuma das duas está certa, e a segunda pode abrir um buraco de segurança. Para decidir com propriedade, é preciso entender **quem** bloqueia, **o quê** e **por quê**.
+
+## O conceito: a política de mesma origem
+
+### Origem
+
+Uma **origem** é a combinação de **esquema + host + porta**. Basta uma das três mudar para a origem ser outra:
+
+| URL da página | URL chamada | Mesma origem? |
+|---|---|---|
+| `http://localhost:8080` | `http://localhost:8080/pedidos` | sim |
+| `http://localhost:8080` | `http://localhost:8081/pedidos` | não (porta) |
+| `http://localhost:8080` | `http://127.0.0.1:8080/pedidos` | não (host: o texto é outro, mesmo sendo o mesmo IP) |
+| `https://app.exemplo.com` | `https://api.exemplo.com` | não (host) |
+| `http://app.exemplo.com` | `https://app.exemplo.com` | não (esquema) |
+
+### O que o navegador protege, e de quem
+
+O navegador roda código de qualquer site que você abre, e manda em cada requisição os **cookies** do site de destino. Sem nenhuma regra, um site malicioso aberto numa aba poderia fazer `fetch("https://seu-banco.com/extrato")`: a requisição iria com a sua sessão do banco e o script leria o seu extrato.
+
+A **política de mesma origem** (*same-origin policy*) impede isso: um script pode **mandar** requisições para outras origens, mas o navegador **não entrega a resposta** a ele, a não ser que o servidor de destino autorize. O **CORS** (*Cross-Origin Resource Sharing*) é o mecanismo de autorização: headers com que o servidor diz “a origem X pode ler minhas respostas”.
+
+Daí a resposta para o “no Postman funciona”: o Postman, o `curl` e o seu backend falando com outro backend **não têm política de mesma origem**. Neles, quem dispara a requisição é você, com as suas credenciais, e não um script de um site qualquer usando os cookies de outra pessoa. O CORS é uma regra **do navegador**, aplicada **pelo navegador**, para proteger **o usuário do navegador**.
+
+### Requisição simples e preflight
+
+O navegador separa as requisições entre outras origens em dois tipos.
+
+**Simples**: `GET`, `HEAD` ou `POST`, só com headers básicos (`Accept`, `Accept-Language`, `Content-Language` e `Content-Type`), e com `Content-Type` restrito a `application/x-www-form-urlencoded`, `multipart/form-data` ou `text/plain`. São as requisições que um formulário HTML sempre pôde fazer. O navegador **envia direto** e, quando a resposta chega, decide se o script pode lê-la.
+
+**Com preflight**: todo o resto. Um `PUT` ou `DELETE`, um header `Authorization`, um `Content-Type: application/json`. Antes de mandar a requisição de verdade, o navegador pergunta ao servidor com um `OPTIONS`:
+
+```text
+OPTIONS /pedidos HTTP/1.1
+Origin: http://localhost:8080
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: content-type
+```
+
+Se a resposta autorizar, a requisição real sai. Se não, ela **nunca é enviada**.
+
+### Os headers da resposta
+
+| Header | Significa |
+|---|---|
+| `Access-Control-Allow-Origin` | Qual origem pode ler a resposta: uma origem exata ou `*` (qualquer uma) |
+| `Access-Control-Allow-Methods` | No preflight: métodos permitidos |
+| `Access-Control-Allow-Headers` | No preflight: headers que o script pode mandar (`Authorization`, `Content-Type`...) |
+| `Access-Control-Max-Age` | No preflight: por quantos segundos o navegador pode guardar a autorização |
+| `Access-Control-Allow-Credentials` | `true` permite requisições com cookies (`credentials: "include"`). Exige origem exata: com `*`, o navegador bloqueia |
+| `Access-Control-Expose-Headers` | Headers da resposta, além dos básicos, que o script pode ler |
+| `Vary: Origin` | Avisa caches de que a resposta muda conforme a origem (obrigatório na prática quando o servidor devolve a origem recebida) |
+
+### Os falsos erros de CORS
+
+O navegador mostra “CORS” sempre que a resposta que chegou **não tem** os headers certos, e muitas vezes o problema real é outro:
+
+- a API deu `500` e o handler de erro do framework respondeu **sem passar** pelo middleware de CORS;
+- o `OPTIONS` do preflight caiu no middleware de autenticação e voltou `401` (o navegador nunca manda `Authorization` no preflight);
+- um proxy ou gateway na frente responde o `OPTIONS` com `404` ou `405`;
+- o preflight recebeu um redirecionamento (de `http` para `https`, ou para a URL com `/` no fim), e o navegador não segue redirecionamentos no preflight.
+
+Por isso, o primeiro passo é sempre a aba **Network** das ferramentas do desenvolvedor: ver se houve um `OPTIONS`, qual status ele recebeu e quais headers vieram. O script só recebe um `TypeError: Failed to fetch`, sem detalhe, de propósito.
+
+## A analogia: o segurança que carrega o seu crachá
+
+O navegador é um segurança que anda com o seu crachá de funcionário (os cookies) e atende pedidos de qualquer pessoa que você deixou entrar na sala (as abas abertas). Um visitante pede: “busca para mim a ficha do seu chefe no RH”. O segurança vai ao RH, mostra o seu crachá e o RH entrega a ficha. Antes de passar o envelope ao visitante, o segurança confere a lista do RH: “esse visitante pode receber nossos documentos?”. Se não estiver na lista, o envelope fica com ele.
+
+Para pedidos mais delicados (preflight), ele liga antes para o RH: “posso mandar uma alteração de cadastro em nome desse visitante?”. Se o RH disser que não, nem leva o pedido.
+
+O Postman é você indo pessoalmente ao RH. Não há visitante nem segurança: o RH atende quem tem o crachá, e a lista de visitantes não vem ao caso.
+
+## O diagrama: simples × preflight
+
+```text
+ página http://localhost:8080             API http://localhost:8081
+
+ requisição simples (GET sem headers especiais)
+   GET /pedidos  Origin: http://localhost:8080  ─────────▶  processa
+                 ◀────────────────────────────  200 + Access-Control-Allow-Origin?
+   navegador: tem o header certo? entrega ao script; não tem? bloqueia a LEITURA
+   (a requisição chegou ao servidor de qualquer jeito)
+
+ requisição com preflight (POST com Content-Type: application/json)
+   OPTIONS /pedidos  Origin + Access-Control-Request-* ──▶
+                 ◀────────────────────────────  204 + Access-Control-Allow-*?
+   navegador: autorizado?
+     sim ─▶ POST /pedidos  ─────────────────────────────▶  processa
+     não ─▶ o POST nunca sai
+```
+
+## Na prática: um front, uma API e o navegador no meio
+
+Um único container vai servir duas origens: a página do “front” na porta `8080` e a “API” na porta `8081`. A página faz duas chamadas assim que abre: um `GET` simples e um `POST` com JSON (que exige preflight). A API autoriza a origem que estiver escrita no arquivo `origem.txt`, dentro do container; no começo, ele não existe, e a API não manda header de CORS nenhum.
+
+<Callout tipo="atencao">
+Rode estes comandos num terminal bash: Linux, macOS, WSL ou Git Bash no Windows. O script vai entre aspas simples, e o Windows PowerShell 5.1 descarta as aspas duplas de dentro dele ao repassar para o `docker`.
+</Callout>
+
+### 1. Suba o front e a API
+
+```bash
+docker run -d --name cors -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 \
+  nicolaka/netshoot:v0.16 python3 -u -c '
+import json, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def origem_permitida():
+    try:
+        with open("origem.txt") as arquivo:
+            return arquivo.read().strip()
+    except FileNotFoundError:
+        return ""
+
+PAGINA = """<!doctype html><meta charset="utf-8"><title>Front</title>
+<ul id="saida"></ul>
+<script>
+function mostrar(texto) {
+  const item = document.createElement("li");
+  item.textContent = texto;
+  document.getElementById("saida").append(item);
+}
+async function testar(nome, opcoes) {
+  try {
+    const r = await fetch("http://localhost:8081/pedidos", opcoes);
+    mostrar(nome + ": " + r.status + " " + await r.text());
+  } catch (e) {
+    mostrar(nome + ": bloqueado (" + e + ")");
+  }
+}
+testar("GET simples", {}).then(() => testar("POST com JSON",
+  {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}));
+</script>"""
+
+class Front(BaseHTTPRequestHandler):
+    def do_GET(self):
+        corpo = PAGINA.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def log_message(self, *args):
+        pass
+
+class Api(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def responder(self, status, dados=None):
+        corpo = b"" if dados is None else json.dumps(dados).encode()
+        self.send_response(status)
+        origem = self.headers.get("Origin")
+        if origem and origem == origem_permitida():
+            self.send_header("Access-Control-Allow-Origin", origem)
+            self.send_header("Vary", "Origin")
+            if self.command == "OPTIONS":
+                self.send_header("Access-Control-Allow-Methods", "GET, POST")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def do_OPTIONS(self):
+        self.responder(204)
+
+    def do_GET(self):
+        self.responder(200, [{"id": 1}])
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.responder(201, {"id": 2})
+
+    def log_message(self, *args):
+        print("api recebeu:", self.command, self.path, "| Origin:", self.headers.get("Origin"))
+
+threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 8081), Api).serve_forever, daemon=True).start()
+ThreadingHTTPServer(("0.0.0.0", 8080), Front).serve_forever()
+'
+```
+
+### 2. Abra no navegador
+
+Abra as ferramentas do desenvolvedor (F12), nas abas **Console** e **Network**, e acesse `http://localhost:8080`. A página mostra:
+
+```text
+• GET simples: bloqueado (TypeError: Failed to fetch)
+• POST com JSON: bloqueado (TypeError: Failed to fetch)
+```
+
+E o console (texto do Chrome; Firefox e Safari usam outras palavras):
+
+```text
+Access to fetch at 'http://localhost:8081/pedidos' from origin 'http://localhost:8080' has been
+blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.
+
+Access to fetch at 'http://localhost:8081/pedidos' from origin 'http://localhost:8080' has been
+blocked by CORS policy: Response to preflight request doesn't pass access control check:
+No 'Access-Control-Allow-Origin' header is present on the requested resource.
+```
+
+A segunda mensagem fala em **preflight**: o `POST` com JSON disparou um `OPTIONS` antes. Agora veja o que chegou à API:
+
+```bash
+docker logs cors
+```
+
+```text
+api recebeu: GET /pedidos | Origin: http://localhost:8080
+api recebeu: OPTIONS /pedidos | Origin: http://localhost:8080
+```
+
+Duas lições aqui. O `GET` **chegou e foi processado**: o navegador só impediu o script de ler a resposta. E o `POST` **não chegou**: só o `OPTIONS`, que voltou sem autorização. Se esse `GET` alterasse alguma coisa no servidor, a alteração teria acontecido, com ou sem CORS.
+
+### 3. Reproduza o preflight com `curl`
+
+O preflight é só uma requisição `OPTIONS` com alguns headers, e o `curl` pode mandá-la igualzinha. Assim você testa a configuração de CORS de uma API sem abrir o navegador:
+
+```bash
+docker exec cors curl -si -X OPTIONS http://localhost:8081/pedidos \
+  -H "Origin: http://localhost:8080" \
+  -H "Access-Control-Request-Method: POST" \
+  -H "Access-Control-Request-Headers: content-type"
+```
+
+```text
+HTTP/1.1 204 No Content
+Server: BaseHTTP/0.6 Python/3.14.5
+Date: Sun, 29 Nov 2026 02:10:29 GMT
+Content-Type: application/json
+Content-Length: 0
+```
+
+Respondeu `204`, mas sem nenhum `Access-Control-Allow-*`: para o navegador, isso é “não autorizado”.
+
+### 4. Autorize a origem do front
+
+Escreva a origem do front no arquivo que a API consulta a cada requisição:
+
+```bash
+docker exec cors sh -c 'echo http://localhost:8080 > origem.txt'
+```
+
+Repita o preflight do passo 3:
+
+```text
+HTTP/1.1 204 No Content
+Server: BaseHTTP/0.6 Python/3.14.5
+Date: Sun, 29 Nov 2026 02:10:30 GMT
+Access-Control-Allow-Origin: http://localhost:8080
+Vary: Origin
+Access-Control-Allow-Methods: GET, POST
+Access-Control-Allow-Headers: Content-Type
+Access-Control-Max-Age: 600
+Content-Type: application/json
+Content-Length: 0
+```
+
+Agora a resposta autoriza a origem, o método e o header. Recarregue a página no navegador:
+
+```text
+• GET simples: 200 [{"id": 1}]
+• POST com JSON: 201 {"id": 2}
+```
+
+No `docker logs cors`, aparecem o `GET`, o `OPTIONS` e, desta vez, o `POST`. Na aba Network, o `OPTIONS` aparece como uma linha separada (no Chrome, com o tipo `preflight`); com o `Max-Age: 600`, os próximos `POST` nos 10 minutos seguintes vão direto, sem novo preflight.
+
+### 5. Outra origem, mesmo servidor
+
+Abra `http://127.0.0.1:8080`. É o mesmo container e a mesma página, mas a origem agora é `http://127.0.0.1:8080`, que não é a autorizada: as duas chamadas voltam a ser bloqueadas, e o console mostra `from origin 'http://127.0.0.1:8080'`. O mesmo acontece entre `http` e `https`, ou entre `app.exemplo.com` e `www.app.exemplo.com`. Numa reunião sobre CORS, a primeira pergunta é “qual é a origem **exata** do front em cada ambiente?”.
+
+### 6. O `curl` ignora tudo isso
+
+Mande um `POST` fingindo ser um site qualquer:
+
+```bash
+docker exec cors curl -si -X POST http://localhost:8081/pedidos \
+  -H "Origin: https://site-qualquer.example" \
+  -H "Content-Type: application/json" -d '{}'
+```
+
+```text
+HTTP/1.1 201 Created
+Server: BaseHTTP/0.6 Python/3.14.5
+Date: Sun, 29 Nov 2026 02:10:33 GMT
+Content-Type: application/json
+Content-Length: 9
+
+{"id": 2}
+```
+
+A API criou o pedido e devolveu os dados. Não veio `Access-Control-Allow-Origin` (a origem não está autorizada), mas o `curl` não se importa: quem obedece a esse header é o navegador. Qualquer script, Postman ou servidor chama a sua API com o `Origin` que quiser, ou sem nenhum. Quem protege a API é a **autenticação e a autorização** dela.
+
+### 7. Limpe
+
+```bash
+docker rm -f cors
+```
+
+<Callout tipo="nunca">
+Não responda com o valor do header `Origin` recebido, seja ele qual for, junto com `Access-Control-Allow-Credentials: true`. Isso autoriza qualquer site aberto no navegador do usuário a ler a sua API com a sessão dele, que é exatamente o ataque que a política de mesma origem existe para impedir. Mantenha uma lista explícita de origens permitidas.
+</Callout>
+
+<Callout tipo="dica">
+Em desenvolvimento, o proxy do servidor de front (o `server.proxy` do Vite, por exemplo) faz o navegador falar só com `localhost:5173`, que repassa as chamadas para a API. Para o navegador, tudo é mesma origem e o CORS nem entra em jogo. Só não esqueça que em produção a configuração de CORS (ou o mesmo domínio, atrás de um proxy reverso) continua necessária.
+</Callout>
+
+O [laboratório](../../projeto/) tem um chamado em que o navegador bloqueia o front. Comece pela aba Network e pelo preflight reproduzido no `curl`, antes de mexer em qualquer configuração.
+
+## Resumo
+
+- Origem = **esquema + host + porta**. `localhost` e `127.0.0.1` são origens diferentes.
+- A **política de mesma origem** impede um script de **ler** respostas de outra origem; o **CORS** são os headers com que o servidor autoriza essa leitura.
+- Requisições **simples** são enviadas e processadas; o bloqueio é só da leitura. As demais passam antes por um **preflight** `OPTIONS`, e sem autorização a requisição real nem sai.
+- `curl`, Postman e chamadas entre servidores **não aplicam CORS**. Ele protege o usuário do navegador, não a API.
+- Muitos “erros de CORS” são um `500`, `401` ou redirecionamento que voltou sem os headers. Comece pela aba Network e reproduza o preflight com `curl -X OPTIONS -H "Origin: ..."`.
+- Credenciais (cookies) exigem origem exata e `Access-Control-Allow-Credentials: true`; nunca reflita qualquer origem com credenciais.
+
+<NaReuniao
+  frases={[
+    "No Postman funciona porque o Postman não aplica CORS; quem bloqueia é o navegador. Vamos ver na aba Network o que o preflight recebeu.",
+    "O preflight está voltando 401: o middleware de autenticação está barrando o OPTIONS. Ele precisa responder o preflight antes de exigir token.",
+    "Não vamos liberar com asterisco: o front usa cookie de sessão, então precisamos listar as origens exatas de cada ambiente, com Allow-Credentials.",
+  ]}
+  mitos={[
+    { mito: "CORS protege a minha API.", verdade: "CORS protege o usuário do navegador, impedindo que um site leia dados de outro com a sessão dele. curl, Postman e qualquer servidor ignoram CORS; quem protege a API é autenticação e autorização." },
+    { mito: "Se o navegador bloqueou por CORS, a requisição não chegou ao servidor.", verdade: "Requisições simples chegam e são processadas; o navegador só bloqueia a leitura da resposta. Só as que exigem preflight deixam de ser enviadas quando o preflight falha." },
+  ]}
+/>
+
+<Quiz
+  id="redes/medio/cors"
+  perguntas={[
+    {
+      enunciado: "A página está em http://localhost:3000. Qual destas chamadas é para a mesma origem?",
+      alternativas: [
+        { texto: "http://127.0.0.1:3000/api, porque localhost e 127.0.0.1 são o mesmo endereço.", explicacao: "A origem compara o texto do host. localhost e 127.0.0.1 são origens diferentes, mesmo apontando para a mesma máquina." },
+        { texto: "http://localhost:3000/api/pedidos?pagina=2.", correta: true, explicacao: "Esquema, host e porta são iguais. O caminho e a query não fazem parte da origem." },
+        { texto: "https://localhost:3000/api, porque só o caminho muda.", explicacao: "O esquema mudou de http para https, então a origem é outra." },
+        { texto: "http://localhost:8080/api, porque o host é o mesmo.", explicacao: "A porta faz parte da origem. 3000 e 8080 são origens diferentes." },
+      ],
+    },
+    {
+      enunciado: "O front faz um POST com Content-Type: application/json para a API de outra origem. A aba Network mostra só um OPTIONS com status 401, e o log da API não tem nenhum POST. O que está acontecendo?",
+      alternativas: [
+        { texto: "O token do usuário expirou e a API recusou o POST.", explicacao: "O POST nem foi enviado. Quem recebeu 401 foi o OPTIONS do preflight, que nunca leva o header Authorization." },
+        { texto: "O preflight caiu na autenticação, voltou 401 sem autorização de CORS e o navegador não mandou o POST.", correta: true, explicacao: "O preflight precisa ser respondido antes da checagem de token. Como ele falhou, a requisição real nunca saiu." },
+        { texto: "A API não aceita JSON e deveria receber text/plain.", explicacao: "JSON só obriga o preflight; não é o problema. Trocar o Content-Type para fugir do preflight é gambiarra." },
+      ],
+    },
+    {
+      enunciado: "Um colega propõe resolver o bloqueio respondendo Access-Control-Allow-Origin com o valor do header Origin recebido, qualquer que seja, mais Access-Control-Allow-Credentials: true. Qual é o problema?",
+      alternativas: [
+        { texto: "Nenhum: como o CORS só existe no navegador, essa configuração não afeta a segurança.", explicacao: "Afeta, e muito: é justamente no navegador que estão os cookies do usuário." },
+        { texto: "Só desempenho: o navegador vai fazer um preflight a cada requisição.", explicacao: "O preflight depende do tipo da requisição e pode ser guardado com Max-Age. O problema aqui é outro." },
+        { texto: "O navegador recusa essa combinação e o front continua bloqueado.", explicacao: "O navegador recusa * com credenciais, mas aceita uma origem exata, mesmo que copiada do Origin. Por isso a configuração funciona, e é perigosa." },
+        { texto: "Qualquer site aberto no navegador do usuário passa a ler a API com a sessão dele.", correta: true, explicacao: "Refletir qualquer origem com credenciais desliga a proteção da política de mesma origem. Use uma lista explícita." },
+      ],
+    },
+  ]}
+/>
