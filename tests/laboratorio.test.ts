@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,10 +6,16 @@ import { listarArquivos } from "../src/lib/zip-projeto";
 import { PALAVRAS_PROIBIDAS, imagensDoCompose, problemasDeImagem } from "../src/lib/laboratorio";
 
 const raiz = path.resolve(__dirname, "..");
-const dirRedes = path.join(raiz, "projetos", "redes");
-const dirCenarios = path.join(dirRedes, "cenarios");
 const workflow = path.join(raiz, ".github", "workflows", "laboratorios.yml");
-const temProjeto = existsSync(dirRedes);
+
+/** Cursos com projeto em formato de laboratório: `projetos/<curso>/cenarios/` existe. */
+function cursosComLaboratorio(): string[] {
+  const base = path.join(raiz, "projetos");
+  if (!existsSync(base)) return [];
+  return readdirSync(base, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && existsSync(path.join(base, e.name, "cenarios")))
+    .map((e) => e.name);
+}
 
 const GHCR = "ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-1-web";
 const versoes = new Map([["dev-hub-lab-redes-etapa-1-web", "1.0.0"]]);
@@ -58,7 +64,10 @@ describe("problemasDeImagem", () => {
   });
 });
 
-describe.skipIf(!temProjeto)("projetos/redes", () => {
+describe.each(cursosComLaboratorio())("projetos/%s", (curso) => {
+  const dirCurso = path.join(raiz, "projetos", curso);
+  const dirCenarios = path.join(dirCurso, "cenarios");
+
   async function etapas(): Promise<string[]> {
     const entradas = await readdir(dirCenarios, { withFileTypes: true });
     return entradas.filter((e) => e.isDirectory() && /^etapa-\d+$/.test(e.name)).map((e) => e.name);
@@ -97,13 +106,24 @@ describe.skipIf(!temProjeto)("projetos/redes", () => {
 
   it("nenhum arquivo vaza o defeito ou a resposta", async () => {
     const padroes = PALAVRAS_PROIBIDAS.map((p) => new RegExp(p, "i"));
-    for (const arquivo of await listarArquivos(dirRedes)) {
+    for (const arquivo of await listarArquivos(dirCurso)) {
       const nome = path.posix.basename(arquivo);
       if (nome === "README.md" || nome === "SKILL.md") continue;
-      const texto = await readFile(path.join(dirRedes, arquivo), "utf8");
+      const texto = await readFile(path.join(dirCurso, arquivo), "utf8");
       for (const padrao of padroes) {
         expect(padrao.test(texto), `${arquivo} contém ${padrao}`).toBe(false);
       }
+    }
+  });
+
+  it("todo CHAMADO.md contém o texto de chamado-ajustes.md do curso", async () => {
+    const comum = path.join(raiz, "laboratorios", curso, "comum", "chamado-ajustes.md");
+    if (!existsSync(comum)) return;
+    const normalizar = (t: string) => t.replace(/\r\n/g, "\n").trim();
+    const ajustes = normalizar(await readFile(comum, "utf8"));
+    for (const etapa of await etapas()) {
+      const chamado = normalizar(await readFile(path.join(dirCenarios, etapa, "CHAMADO.md"), "utf8"));
+      expect(chamado.includes(ajustes), `${etapa}/CHAMADO.md`).toBe(true);
     }
   });
 });
@@ -111,6 +131,12 @@ describe.skipIf(!temProjeto)("projetos/redes", () => {
 describe.skipIf(!existsSync(workflow))("workflow dos laboratórios", () => {
   it("publica imagens multi-arquitetura", async () => {
     expect(await readFile(workflow, "utf8")).toContain("linux/amd64,linux/arm64");
+  });
+  it("não está preso a um curso e descobre as etapas de qualquer um", async () => {
+    const texto = await readFile(workflow, "utf8");
+    expect(texto).not.toContain("laboratorios/redes");
+    expect(texto).not.toContain("dev-hub-lab-redes");
+    expect(texto).toContain("laboratorios/*/etapa-*");
   });
 });
 
@@ -125,5 +151,13 @@ describe("PALAVRAS_PROIBIDAS", () => {
   it("não casa 'debug' nem IP com pontos trocados", () => {
     expect(casa("debug")).toBe(false);
     expect(casa("127a0b0c1")).toBe(false);
+  });
+  it("casa 'fraco' e 'none' como palavras", () => {
+    expect(casa("segredo fraco")).toBe(true);
+    expect(casa("alg none")).toBe(true);
+  });
+  it("não casa 'fracasso' nem 'nonexistent'", () => {
+    expect(casa("fracasso")).toBe(false);
+    expect(casa("nonexistent")).toBe(false);
   });
 });

@@ -214,7 +214,7 @@ O script faz o build local das imagens da etapa, sobe o cenário e exige que o `
 
 ### Publicação das imagens
 
-O workflow `.github/workflows/laboratorios.yml` descobre as etapas e os serviços pelas pastas `laboratorios/redes/etapa-*/<servico>/Dockerfile` (matrix dinâmica), então uma etapa nova do curso de Redes não exige mudar o arquivo. O workflow está fixo no curso `redes` (pastas, caminhos de `paths` e nomes das imagens); para dar um laboratório a outro curso, é preciso estender o workflow. Em pull request ele só testa cada etapa. Em push na `main`, depois dos testes, publica cada imagem no GHCR para `linux/amd64` e `linux/arm64`. Pontos de atenção:
+O workflow `.github/workflows/laboratorios.yml` descobre os cursos, as etapas e os serviços pelas pastas `laboratorios/<curso>/etapa-*/<servico>/Dockerfile` (matrix dinâmica com curso e etapa), então uma etapa nova, ou um curso novo com laboratório, não exige mudar o arquivo. Em pull request ele só testa cada etapa. Em push na `main`, depois dos testes, publica cada imagem no GHCR para `linux/amd64` e `linux/arm64`. Pontos de atenção:
 
 - **Republicar:** a tag publicada é o conteúdo de `VERSION`. O workflow não sobrescreve uma tag que já existe no GHCR: ele registra no log que pulou a imagem. Para republicar, suba o `VERSION` e a tag no `compose.yaml`; o teste de imagens acusa se as duas divergirem.
 - **Visibilidade:** pacotes novos no GHCR nascem privados. Depois da primeira publicação, torne cada pacote público manualmente (página do pacote, Package settings, Change visibility); senão o aluno não consegue baixar a imagem.
