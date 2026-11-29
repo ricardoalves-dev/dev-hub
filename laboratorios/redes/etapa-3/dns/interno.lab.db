@@ -1,0 +1,13 @@
+$ORIGIN interno.lab.
+$TTL 300
+@       IN SOA  ns.interno.lab. admin.interno.lab. (
+                2024031801 ; serial
+                3600       ; refresh
+                600        ; retry
+                86400      ; expire
+                300 )      ; minimum
+        IN NS   ns.interno.lab.
+ns      IN A    172.28.0.10
+api     IN A    172.28.0.30
+legado  IN A    172.28.0.30
+relatorios IN A 172.28.0.40

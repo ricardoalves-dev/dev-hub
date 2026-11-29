@@ -1,0 +1,23 @@
+# Correção de referência da etapa 3 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A zona embutida apontava api.interno.lab para o IP do legado; a zona corrigida aponta para a api.
+configs:
+  zona-interno:
+    content: |
+      $$ORIGIN interno.lab.
+      $$TTL 300
+      @       IN SOA  ns.interno.lab. admin.interno.lab. (
+                      2024031802 ; serial
+                      3600       ; refresh
+                      600        ; retry
+                      86400      ; expire
+                      300 )      ; minimum
+              IN NS   ns.interno.lab.
+      ns      IN A    172.28.0.10
+      api     IN A    172.28.0.20
+      legado  IN A    172.28.0.30
+      relatorios IN A 172.28.0.40
+services:
+  dns:
+    configs:
+      - source: zona-interno
+        target: /etc/coredns/interno.lab.db
