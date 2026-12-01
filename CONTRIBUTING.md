@@ -203,6 +203,7 @@ A lista de ajustes permitidos é a mesma em todos os chamados (`laboratorios/<cu
 - `verificar.sh` é POSIX `sh` (sem recursos de bash) e usa `docker compose $LAB_COMPOSE_ARGS exec -T ferramentas ...`. Imprime `OK` (saída 0) ou `AINDA COM PROBLEMA` (saída diferente de 0). O contrato completo da variável `LAB_COMPOSE_ARGS` está no cabeçalho de `laboratorios/testar-etapa.sh`.
 - `verificar.ps1` faz o mesmo no PowerShell e precisa ser salvo em UTF-8 **com BOM**, para o Windows PowerShell 5.1 ler os acentos.
 - Sem a correção, o cenário precisa manter o serviço `ferramentas` rodando, para uma pilha quebrada não contar como "problema reproduzido".
+- Em chamados de pentest (como os do curso de Autenticação), o `verificar` repete o ataque e só imprime `OK` quando ele deixa de funcionar. Chaves e certificados que o laboratório commita de propósito são só do laboratório e nunca valem fora dele.
 
 ### Testar uma etapa
 
