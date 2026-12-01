@@ -1,0 +1,6 @@
+# Correção de referência da etapa 6 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A tolerância de dez anos cai para 30 segundos: token vencido deixa de valer.
+services:
+  api:
+    environment:
+      JWT_TOLERANCIA: 30

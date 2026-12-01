@@ -13,6 +13,8 @@ export const PALAVRAS_PROIBIDAS: string[] = [
   "127\\.0\\.0\\.1",
   "gabarito",
   "resposta",
+  "\\bfrac[oa]s?\\b",
+  "\\bnone\\b",
 ];
 
 /** Valores de toda linha `image:` de um compose, sem aspas e sem comentários. */

@@ -3,3 +3,4 @@ resumo: "Do container ao deploy: as ferramentas para empacotar, rodar e entregar
 cursos:
   - docker
   - redes
+  - autenticacao

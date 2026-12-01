@@ -1,0 +1,8 @@
+services:
+  api:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-6-api:1.0.0
+
+  ferramentas:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-6-ferramentas:1.0.0
+    command: sleep infinity
+    init: true

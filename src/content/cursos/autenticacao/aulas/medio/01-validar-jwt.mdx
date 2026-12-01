@@ -1,0 +1,564 @@
+---
+titulo: "Validar JWT na API"
+resumo: "O middleware completo em TypeScript com a jose: assinatura, algoritmo fixo, exp e nbf com pouca tolerância de relógio, iss, aud e claims obrigatórias, cada verificação testada com um token que falha nela, e o 401 × 403 na prática. Com a versão Express e o contraponto com jsonwebtoken."
+duracao: "50 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “o token chega, a gente lê o papel e pronto”
+
+Na revisão de código de um serviço novo, o middleware tem quatro linhas: separa o header `Authorization`, chama `decode` no token, lê `papel` e `sub` da carga e segue. Funciona em todos os testes, porque todo token dos testes foi emitido pelo login de verdade. Alguém pergunta: “e se o token não tiver vindo do nosso login?”. A resposta honesta é que o serviço não tem como saber.
+
+Na aula [JWT por dentro](../../basico/jwt-por-dentro/) você viu que qualquer pessoa lê e remonta a carga de um JWT. Esta aula escreve o que falta: o middleware que só deixa passar um token que a **sua** API emitiu, **para ela**, **dentro da validade**, e explica o que cada linha de configuração impede. É essa lista que você precisa saber defender numa revisão.
+
+## O conceito: validar é uma lista de verificações, em ordem
+
+Validar um JWT não é uma operação só. A RFC 7519 (seção 7.2 para formato e assinatura, seção 4.1 para as claims) e a RFC 8725, de boas práticas para JWT, descrevem uma sequência, e um token só merece confiança se passar em **todas**:
+
+1. **Formato**: três partes em base64url, cabeçalho e carga em JSON.
+2. **Algoritmo**: o `alg` do cabeçalho está na lista que a **API** aceita. A RFC 8725 (seção 3.1) exige que a biblioteca deixe o chamador fixar essa lista.
+3. **Assinatura**: recalculada com a chave da API, tem de bater. Sem isso, as outras verificações não valem nada: quem forjou o token escreve o `exp`, o `iss` e o `aud` que quiser.
+4. **Tempo**: `exp` no futuro e `nbf` no passado, com uma folga pequena para relógios dessincronizados.
+5. **Emissor e destinatário**: `iss` é quem a API espera, e `aud` contém a própria API (RFC 8725, seções 3.8 e 3.9).
+6. **Claims obrigatórias**: as que a sua regra exige estão presentes. Para a RFC 7519, todas são opcionais; quem torna `exp` obrigatório é você.
+
+Só depois disso a carga vira identidade (`sub`) e papéis, e só então entra a autorização.
+
+### As opções do `jwtVerify`
+
+Na `jose`, o formato e a assinatura são conferidos sempre; o algoritmo é conferido contra a lista que você passar, e as claims, conforme as outras opções do `jwtVerify`. As que importam (a descrição vem da documentação da própria biblioteca, na versão 6.2.18):
+
+| Opção | O que confere | Se você não passar |
+|---|---|---|
+| `algorithms` | O `alg` do cabeçalho está nesta lista | Aceita qualquer algoritmo compatível com a chave. `alg: "none"` nunca é aceito pela `jose` |
+| `issuer` | `iss` igual a um dos valores, comparando o texto exato. Exige a claim | Não confere o emissor |
+| `audience` | `aud` (texto ou lista) contém um dos valores. Exige a claim | Não confere o destinatário |
+| `requiredClaims` | As claims listadas existem | **Um token sem `exp` é aceito e vale para sempre** |
+| `clockTolerance` | Folga, em segundos, aplicada a `exp` e `nbf` (e a `iat`, com `maxTokenAge`) | Folga zero |
+| `maxTokenAge` | Idade máxima desde o `iat`, independente do `exp`. Exige `iat` | Não limita a idade |
+| `typ` | O `typ` do cabeçalho tem este valor | Não confere |
+
+A linha do `requiredClaims` surpreende: a `jose` só confere o `exp` **se ele existir**. A RFC 7519 permite um token sem `exp`, e a biblioteca segue a RFC. Na sua API, um token que nunca expira deveria ser recusado, e quem decide isso é a opção.
+
+### Quanto de tolerância de relógio?
+
+O `exp` é comparado com o relógio de **quem valida**, e o token foi carimbado com o relógio de **quem emitiu**. Servidores sincronizados por NTP divergem em milissegundos; uma folga de **alguns segundos** cobre o caso real. Cada segundo de tolerância é um segundo a mais em que um token expirado continua aceito, então ela não serve para “resolver” um token com validade curta demais: isso se resolve no emissor.
+
+### 401 ou 403, na prática
+
+O middleware traduz cada resultado num status, com as regras da aula [Autenticação × autorização](../../basico/autenticacao-autorizacao/):
+
+- sem header, ou com outro esquema que não `Bearer`: `401` com `WWW-Authenticate: Bearer realm="api"`, **sem** código de erro;
+- token que falha em **qualquer** verificação acima: `401` com `error="invalid_token"`. Expirado, assinado por outro, emitido para outra API: para o cliente é tudo a mesma coisa, “consiga outro token”;
+- token válido, mas sem o papel que a rota exige: `403`. Se a sua API usa escopos OAuth (`scope`), a RFC 6750 prevê `error="insufficient_scope"` no `403`.
+
+O motivo detalhado da recusa (qual verificação falhou) vai para o **log**, não para a resposta. É ali que você vai procurar quando alguém disser “está dando 401”.
+
+## A analogia: o fiscal que confere o ingresso
+
+Na entrada do show, o fiscal não lê o nome no ingresso e deixa passar. Ele confere o holograma (assinatura), mas antes vê se o holograma é o modelo que a produtora usa, e não um que o portador escolheu (algoritmo). Depois confere a data (`exp` e `nbf`), quem emitiu (`iss`: a produtora oficial, não um cambista), e se o ingresso é para **este** show (`aud`): um ingresso verdadeiro para outro show, na mesma casa, também não entra. Só depois de tudo isso ele olha o setor impresso, para mandar você à pista ou ao camarote (autorização).
+
+Um fiscal que só lê o ingresso (decodificar) deixa entrar qualquer um que tenha uma impressora.
+
+## O diagrama: o caminho de um token pelo middleware
+
+```text
+ Authorization: Bearer eyJ...
+        │
+        ▼
+ jwtVerify(token, segredo, OPCOES)          se falhar, o código do erro é
+   1. formato ..........................    ERR_JWS_INVALID / ERR_JWT_INVALID
+   2. alg ∈ algorithms .................    ERR_JOSE_ALG_NOT_ALLOWED
+   3. assinatura .......................    ERR_JWS_SIGNATURE_VERIFICATION_FAILED
+   4. exp / nbf (± clockTolerance) .....    ERR_JWT_EXPIRED / ERR_JWT_CLAIM_VALIDATION_FAILED
+   5. iss / aud ........................    ERR_JWT_CLAIM_VALIDATION_FAILED
+   6. requiredClaims ...................    ERR_JWT_CLAIM_VALIDATION_FAILED
+        │
+        ├── falhou ──▶ log com o código  +  401  error="invalid_token"
+        │
+        ▼ passou: { sub: "u1", papel: "leitor" }
+ papel exigido pela rota? ── não ──▶ 403
+        │ sim
+        ▼
+       200
+```
+
+## Na prática: o middleware completo
+
+Na pasta de estudo (com `"type": "module"` e `jose@6.2.18`, como no básico), o código fica em dois arquivos. O segredo vem do ambiente, como no `emitir.ts` do básico:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+export JWT_SEGREDO='<o valor gerado>'        # no PowerShell: $env:JWT_SEGREDO = '<o valor gerado>'
+```
+
+`validar-jwt.ts`:
+
+```ts
+import type { IncomingMessage } from "node:http";
+import { jwtVerify } from "jose";
+import type { JWTVerifyOptions } from "jose";
+
+export type Usuario = { id: string; papel: string };
+export type Resultado =
+  | { ok: true; usuario: Usuario }
+  | { ok: false; desafio: string; motivo: string };
+
+// O segredo vem do ambiente. Sem ele (ou curto demais), a API nem sobe.
+const segredoTexto = process.env.JWT_SEGREDO ?? "";
+if (Buffer.byteLength(segredoTexto) < 32) {
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).");
+  process.exit(1);
+}
+const SEGREDO = new TextEncoder().encode(segredoTexto);
+
+// Cada linha é uma verificação que o token tem de passar.
+const OPCOES: JWTVerifyOptions = {
+  algorithms: ["HS256"], // a API escolhe o algoritmo; o "alg" do token não decide nada
+  issuer: "https://auth.exemplo.com", // quem emitiu (comparação exata de texto)
+  audience: "api-pedidos", // para quem o token foi emitido
+  requiredClaims: ["exp", "sub"], // sem exp, o token valeria para sempre
+  clockTolerance: 5, // segundos de folga para relógios dessincronizados, não minutos
+};
+
+const DESAFIO = 'Bearer realm="api"';
+
+export async function validarRequisicao(req: IncomingMessage): Promise<Resultado> {
+  const cabecalho = req.headers.authorization;
+  if (!cabecalho) return { ok: false, desafio: DESAFIO, motivo: "sem credencial" };
+
+  const [esquema, token] = cabecalho.split(" ");
+  // Outro esquema (Basic, por exemplo) equivale a não ter mandado um token Bearer.
+  if (esquema?.toLowerCase() !== "bearer" || !token) {
+    return { ok: false, desafio: DESAFIO, motivo: "sem token Bearer" };
+  }
+
+  try {
+    const { payload } = await jwtVerify(token, SEGREDO, OPCOES);
+    // A assinatura prova quem emitiu; o tipo das claims ainda é conferido aqui.
+    // (requiredClaims só garante que o sub existe, não que é texto.)
+    if (typeof payload.sub !== "string" || typeof payload.papel !== "string") {
+      return { ok: false, desafio: `${DESAFIO}, error="invalid_token"`, motivo: "sub ou papel com tipo inesperado" };
+    }
+    return { ok: true, usuario: { id: payload.sub, papel: payload.papel } };
+  } catch (erro) {
+    // O motivo detalhado vai para o log; o cliente recebe só invalid_token.
+    const { code, message } = erro as { code?: string; message: string };
+    return { ok: false, desafio: `${DESAFIO}, error="invalid_token"`, motivo: `${code ?? "ERRO"}: ${message}` };
+  }
+}
+```
+
+Três detalhes de precisão:
+
+- O `SEGREDO` é criado **uma vez**, ao carregar o módulo, e não a cada requisição. O processo também se recusa a subir sem ele: uma API que sobe com segredo vazio ou padrão aceita tokens que qualquer um assina.
+- O `requiredClaims` só garante que o `sub` **existe**; a `jose` não confere o tipo dele na validação (um token assinado com `"sub": 123` passa no `jwtVerify`, com `typeof sub === "number"`). O tipo das claims que você usa, confira você: daí o `typeof payload.sub !== "string"` antes de montar o usuário.
+- O `catch` não distingue os erros para o cliente, mas guarda o `code` para o log. Os códigos da `jose` são estáveis e dizem exatamente qual verificação falhou.
+
+`servidor.ts`:
+
+```ts
+import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
+import { validarRequisicao } from "./validar-jwt.ts";
+
+function json(res: ServerResponse, status: number, corpo: unknown, cabecalhos: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...cabecalhos });
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+const servidor = createServer(async (req, res) => {
+  // 1. Autenticação: o token passa em todas as verificações, ou 401.
+  const resultado = await validarRequisicao(req);
+  if (!resultado.ok) {
+    console.log(`401 ${req.method} ${req.url}: ${resultado.motivo}`);
+    return json(res, 401, { erro: "autenticação necessária" }, { "WWW-Authenticate": resultado.desafio });
+  }
+  const { usuario } = resultado;
+
+  if (req.method === "GET" && req.url === "/api/pedidos") {
+    return json(res, 200, { usuario: usuario.id, pedidos: [981, 982] });
+  }
+
+  if (req.method === "GET" && req.url === "/api/admin/relatorio") {
+    // 2. Autorização: token válido, mas sem o papel exigido, 403.
+    if (usuario.papel !== "admin") {
+      console.log(`403 ${req.method} ${req.url}: ${usuario.id} tem papel ${usuario.papel}`);
+      return json(res, 403, { erro: "permissão insuficiente" });
+    }
+    return json(res, 200, { relatorio: "vendas de novembro" });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:3000"));
+```
+
+Com o `JWT_SEGREDO` definido, rode `node servidor.ts`. Sem ele (ou com `JWT_SEGREDO=curto`), o processo para:
+
+```text
+Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).
+```
+
+### Um token para cada verificação
+
+Para provar que cada linha das `OPCOES` faz diferença, `gerar-tokens.ts` emite um token que falha em **uma** verificação de cada vez (é um script de estudo; na API, quem emite é o login):
+
+```ts
+import { SignJWT } from "jose";
+import { randomBytes } from "node:crypto";
+
+// Gera um token para cada caso de teste. Só para estudo: numa API, quem emite é o login.
+const segredo = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
+const outroSegredo = randomBytes(32);
+const agora = Math.floor(Date.now() / 1000);
+
+type Caso = { papel?: string; subNumerico?: boolean; aud?: string; iss?: string; exp?: number | null; nbf?: number; alg?: string; chave?: Uint8Array };
+
+async function emitir(caso: Caso): Promise<string> {
+  // O setSubject só aceita texto; um sub numérico só entra pela carga.
+  const carga: Record<string, unknown> = caso.subNumerico ? { papel: caso.papel ?? "leitor", sub: 123 } : { papel: caso.papel ?? "leitor", sub: "u1" };
+  const jwt = new SignJWT(carga)
+    .setProtectedHeader({ alg: caso.alg ?? "HS256", typ: "JWT" })
+    .setIssuer(caso.iss ?? "https://auth.exemplo.com")
+    .setAudience(caso.aud ?? "api-pedidos")
+    .setIssuedAt();
+  if (caso.exp !== null) jwt.setExpirationTime(caso.exp ?? "10m");
+  if (caso.nbf) jwt.setNotBefore(caso.nbf);
+  return jwt.sign(caso.chave ?? segredo);
+}
+
+function adulterar(token: string): string {
+  const [cabecalho, carga, assinatura] = token.split(".");
+  const claims = JSON.parse(Buffer.from(carga, "base64url").toString("utf8"));
+  claims.papel = "admin";
+  return `${cabecalho}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.${assinatura}`;
+}
+
+const valido = await emitir({});
+const casos: Record<string, string> = {
+  "valido": valido,
+  "admin": await emitir({ papel: "admin" }),
+  "expirado": await emitir({ exp: agora - 60 }),
+  "nbf-futuro": await emitir({ nbf: agora + 3600 }),
+  "sem-exp": await emitir({ exp: null }),
+  "outra-aud": await emitir({ aud: "api-relatorios" }),
+  "outro-iss": await emitir({ iss: "https://login.exemplo.com" }),
+  "outro-segredo": await emitir({ chave: outroSegredo }),
+  "hs512": await emitir({ alg: "HS512" }),
+  "adulterado": adulterar(valido),
+  "sub-numerico": await emitir({ subNumerico: true }),
+};
+
+for (const [nome, token] of Object.entries(casos)) console.log(nome, token);
+```
+
+E `testar.sh` chama a API com cada um:
+
+```bash
+node gerar-tokens.ts > tokens.txt
+printf '%-14s %s\n' "sem-header" "$(curl -s -o /dev/null -w '%{http_code} %header{www-authenticate}' http://127.0.0.1:3000/api/pedidos)"
+while read -r nome token; do
+  printf '%-14s ' "$nome"
+  curl -s -o /dev/null -H "Authorization: Bearer $token" \
+    -w '%{http_code} %header{www-authenticate}\n' http://127.0.0.1:3000/api/pedidos
+done < tokens.txt
+for nome in valido admin; do
+  token=$(grep "^$nome " tokens.txt | cut -d' ' -f2)
+  printf '%-14s ' "$nome (admin)"
+  curl -s -o /dev/null -H "Authorization: Bearer $token" -w '%{http_code}\n' http://127.0.0.1:3000/api/admin/relatorio
+done
+```
+
+```bash
+sh testar.sh
+```
+
+```text
+sem-header     401 Bearer realm="api"
+valido         200 
+admin          200 
+expirado       401 Bearer realm="api", error="invalid_token"
+nbf-futuro     401 Bearer realm="api", error="invalid_token"
+sem-exp        401 Bearer realm="api", error="invalid_token"
+outra-aud      401 Bearer realm="api", error="invalid_token"
+outro-iss      401 Bearer realm="api", error="invalid_token"
+outro-segredo  401 Bearer realm="api", error="invalid_token"
+hs512          401 Bearer realm="api", error="invalid_token"
+adulterado     401 Bearer realm="api", error="invalid_token"
+sub-numerico   401 Bearer realm="api", error="invalid_token"
+valido (admin) 403
+admin (admin)  200
+```
+
+Do lado de fora, nove tokens diferentes dão a mesma resposta. O log do servidor, no mesmo teste, diz qual verificação recusou cada um:
+
+```text
+API em http://127.0.0.1:3000
+401 GET /api/pedidos: sem credencial
+401 GET /api/pedidos: ERR_JWT_EXPIRED: "exp" claim timestamp check failed
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: "nbf" claim timestamp check failed
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: missing required "exp" claim
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: unexpected "aud" claim value
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: unexpected "iss" claim value
+401 GET /api/pedidos: ERR_JWS_SIGNATURE_VERIFICATION_FAILED: signature verification failed
+401 GET /api/pedidos: ERR_JOSE_ALG_NOT_ALLOWED: "alg" (Algorithm) Header Parameter value not allowed
+401 GET /api/pedidos: ERR_JWS_SIGNATURE_VERIFICATION_FAILED: signature verification failed
+401 GET /api/pedidos: sub ou papel com tipo inesperado
+403 GET /api/admin/relatorio: u1 tem papel leitor
+```
+
+Leia linha a linha:
+
+- **`hs512`** foi assinado com o segredo **certo**, só que com outro algoritmo. A assinatura bateria; quem recusou foi a lista `algorithms`. É essa lista que fecha os ataques de troca de algoritmo do nível avançado.
+- **`outra-aud`** tem assinatura válida e está dentro da validade: é um token legítimo, emitido para **outra** API que usa o mesmo emissor. Sem `audience`, ele entraria aqui. Num ambiente com vários serviços, é o `aud` que impede um token de um serviço de abrir outro.
+- **`sem-exp`** só foi recusado por causa do `requiredClaims`.
+- **`sub-numerico`** tem assinatura certa e todas as claims exigidas, e o `jwtVerify` o aceitou. Quem recusou foi a checagem de tipo do `validar-jwt.ts`: a `jose` confere a presença do `sub`, não que ele é texto.
+- **`valido (admin)`** é o único `403`: o token passou em tudo, e o que faltou foi o papel.
+
+<Callout tipo="dica">
+Num incidente de “está dando 401”, o primeiro passo é esse log. Ele separa em segundos “o token expirou” de “o token foi emitido para outro serviço” e de “a assinatura não bate” (outro segredo ou outra chave), três problemas com causas e donos diferentes. Se a sua API não registra o código do erro, ela está jogando fora a informação de que você vai precisar.
+</Callout>
+
+### Decodificar não é validar, com o mesmo token
+
+`decodificar-x-validar.ts` olha um token das duas formas:
+
+```ts
+import { decodeJwt, jwtVerify } from "jose";
+
+// Uso: node decodificar-x-validar.ts <token>
+const token = process.argv[2] ?? "";
+const segredo = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
+
+// O que um middleware "que só decodifica" enxerga:
+console.log("decodeJwt: papel =", decodeJwt(token).papel);
+
+// O que a validação diz sobre o mesmo token:
+try {
+  const { payload } = await jwtVerify(token, segredo, { algorithms: ["HS256"] });
+  console.log("jwtVerify: válido, papel =", payload.papel);
+} catch (erro) {
+  console.log("jwtVerify:", (erro as { code: string }).code);
+}
+```
+
+```bash
+for c in adulterado outro-segredo sem-exp; do
+  echo "== $c"; node decodificar-x-validar.ts "$(grep "^$c " tokens.txt | cut -d' ' -f2)"
+done
+```
+
+```text
+== adulterado
+decodeJwt: papel = admin
+jwtVerify: ERR_JWS_SIGNATURE_VERIFICATION_FAILED
+== outro-segredo
+decodeJwt: papel = leitor
+jwtVerify: ERR_JWS_SIGNATURE_VERIFICATION_FAILED
+== sem-exp
+decodeJwt: papel = leitor
+jwtVerify: válido, papel = leitor
+```
+
+O middleware da revisão do começo teria aceito o `adulterado` como admin. E repare no último: com só `algorithms`, sem `requiredClaims`, o token sem `exp` é **válido**. Assinatura certa não basta; as opções também fazem parte da validação.
+
+### A tolerância de relógio em ação
+
+`tolerancia.ts` valida um token que expirou há 3 segundos, sem folga e com 5 segundos:
+
+```ts
+import { SignJWT, jwtVerify } from "jose";
+
+// Um token que expirou há 3 segundos, validado com e sem folga de relógio.
+const segredo = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
+const agora = Math.floor(Date.now() / 1000);
+const token = await new SignJWT({})
+  .setProtectedHeader({ alg: "HS256" })
+  .setIssuedAt(agora - 600)
+  .setExpirationTime(agora - 3)
+  .sign(segredo);
+
+for (const clockTolerance of [0, 5]) {
+  try {
+    await jwtVerify(token, segredo, { algorithms: ["HS256"], clockTolerance });
+    console.log(`clockTolerance ${clockTolerance}: aceito`);
+  } catch (erro) {
+    console.log(`clockTolerance ${clockTolerance}: ${(erro as { code: string }).code}`);
+  }
+}
+```
+
+```text
+clockTolerance 0: ERR_JWT_EXPIRED
+clockTolerance 5: aceito
+```
+
+A tolerância **estende** a validade de todo token pelo mesmo número de segundos. Cinco segundos absorvem diferença de relógio; um valor grande transforma o `exp` em sugestão.
+
+<Evolucao
+  de="autenticacao/basico/autenticacao-autorizacao"
+  antes="tokens opacos fixos num Map, conferidos por igualdade"
+  agora="JWT validado por assinatura, algoritmo, tempo, iss, aud e claims obrigatórias"
+>
+O middleware do básico só funcionava com a lista de tokens que ele mesmo conhecia. Agora a API aceita qualquer token emitido pelo login, sem consultar nada, e recusa tudo que não passou pelas seis verificações, com o motivo no log.
+</Evolucao>
+
+### A mesma coisa no Express
+
+No Express 5.2.1, o `validarRequisicao` é reaproveitado sem mudança (o `Request` do Express estende o `IncomingMessage`):
+
+```ts
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { validarRequisicao } from "./validar-jwt.ts";
+import type { Usuario } from "./validar-jwt.ts";
+
+const app = express();
+
+async function exigirToken(req: Request, res: Response, next: NextFunction) {
+  const resultado = await validarRequisicao(req);
+  if (!resultado.ok) {
+    console.log(`401 ${req.method} ${req.originalUrl}: ${resultado.motivo}`);
+    res.set("WWW-Authenticate", resultado.desafio).status(401).json({ erro: "autenticação necessária" });
+    return;
+  }
+  res.locals.usuario = resultado.usuario;
+  next();
+}
+
+app.use("/api", exigirToken);
+app.get("/api/pedidos", (_req, res) => {
+  res.json({ usuario: (res.locals.usuario as Usuario).id, pedidos: [981, 982] });
+});
+app.get("/api/admin/relatorio", (_req, res) => {
+  if ((res.locals.usuario as Usuario).papel !== "admin") {
+    res.status(403).json({ erro: "permissão insuficiente" });
+    return;
+  }
+  res.json({ relatorio: "vendas de novembro" });
+});
+
+app.listen(3000, "127.0.0.1", () => console.log("API (Express) em http://127.0.0.1:3000"));
+```
+
+Com os mesmos `tokens.txt` e o mesmo `testar.sh`, a saída é idêntica linha a linha à da versão em `node:http`. O Express 5 encaminha ao tratamento de erros uma promessa rejeitada num middleware `async`; aqui isso nem acontece, porque o `validarRequisicao` não lança.
+
+### Para reconhecer código legado: `jsonwebtoken`
+
+Muita API em Node ainda usa o pacote `jsonwebtoken` (aqui o 9.0.3, `npm install --save-exact jsonwebtoken@9.0.3`). O mapeamento é direto, e as armadilhas também:
+
+```ts
+import jwt from "jsonwebtoken";
+
+// Uso: node legado.ts <token>
+const token = process.argv[2] ?? "";
+const segredo = process.env.JWT_SEGREDO ?? "";
+
+// jwt.decode NÃO confere nada: é o equivalente do decodeJwt.
+console.log("decode:", (jwt.decode(token) as { papel?: string } | null)?.papel);
+
+try {
+  const carga = jwt.verify(token, segredo, {
+    algorithms: ["HS256"],
+    issuer: "https://auth.exemplo.com",
+    audience: "api-pedidos",
+    clockTolerance: 5,
+  });
+  console.log("verify: válido", typeof carga === "object" ? `exp=${carga.exp}` : carga);
+} catch (erro) {
+  const { name, message } = erro as Error;
+  console.log(`verify: ${name}: ${message}`);
+}
+```
+
+```bash
+for c in valido adulterado expirado outra-aud sem-exp; do
+  echo "== $c"; node legado.ts "$(grep "^$c " tokens.txt | cut -d' ' -f2)"
+done
+```
+
+```text
+== valido
+decode: leitor
+verify: válido exp=1795982206
+== adulterado
+decode: admin
+verify: JsonWebTokenError: invalid signature
+== expirado
+decode: leitor
+verify: TokenExpiredError: jwt expired
+== outra-aud
+decode: leitor
+verify: JsonWebTokenError: jwt audience invalid. expected: api-pedidos
+== sem-exp
+decode: leitor
+verify: válido exp=undefined
+```
+
+Na revisão de um serviço com `jsonwebtoken`, procure três coisas: `jwt.decode` usado como validação; `jwt.verify` sem `algorithms`, `issuer` e `audience`; e a falta de uma checagem de `exp`, porque o pacote não tem `requiredClaims` e aceita o token sem `exp`, como mostra a última linha.
+
+## Resumo
+
+- Validar é uma sequência: formato, **algoritmo** fixado pela API, **assinatura**, `exp`/`nbf`, `iss`, `aud` e claims obrigatórias. Sem a assinatura, as outras verificações não valem nada.
+- No `jwtVerify`, `algorithms`, `issuer`, `audience` e `requiredClaims` são escolhas suas. Sem `requiredClaims: ["exp"]`, um token sem `exp` é aceito.
+- `clockTolerance` de poucos segundos. Ela estende a validade de todos os tokens e não corrige validade curta no emissor.
+- `401` com `error="invalid_token"` para qualquer falha de validação; `403` para token válido sem permissão. O motivo exato vai para o log.
+- `decode` (na `jose` ou no `jsonwebtoken`) só lê. Middleware que decide com base num token decodificado aceita token forjado.
+
+<NaReuniao
+  frases={[
+    "Esse middleware decodifica o token, mas não valida: sem conferir a assinatura com a nossa chave, qualquer pessoa monta um token com papel admin.",
+    "Além da assinatura, a gente precisa fixar o algoritmo e conferir iss e aud. Um token legítimo emitido para outro serviço passa na assinatura e não pode entrar aqui.",
+    "A tolerância de relógio fica em poucos segundos. Se o token está expirando cedo demais, o ajuste é na validade que o emissor usa, não na folga de quem valida.",
+    "Para o cliente, todo token recusado é 401 invalid_token. O motivo exato está no log com o código da jose; vamos olhar lá antes de mexer em qualquer coisa.",
+  ]}
+  mitos={[
+    { mito: "Decodificar o token é validar.", verdade: "Decodificar só lê o base64url. Sem conferir a assinatura, com algoritmo fixo e a chave da API, qualquer um forja o token com a carga que quiser." },
+    { mito: "Se a assinatura confere, o token é válido.", verdade: "A assinatura prova quem emitiu. Ainda falta conferir exp, nbf, iss, aud e as claims obrigatórias: um token legítimo pode estar expirado ou ter sido emitido para outra API." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/medio/validar-jwt"
+  perguntas={[
+    {
+      enunciado: "Um middleware chama jwtVerify com algorithms, issuer e audience, mas sem requiredClaims. O que acontece com um token assinado pela API que não tem exp?",
+      alternativas: [
+        { texto: "É recusado: a jose exige exp em todo token, por padrão.", explicacao: "A jose segue a RFC 7519, em que exp é opcional. Ela só confere o exp se ele existir." },
+        { texto: "É aceito só até o fim do clockTolerance, que passa a valer como validade máxima do token.", explicacao: "clockTolerance é uma folga aplicada ao exp e ao nbf que existem. Sem exp, não há o que estender." },
+        { texto: "É recusado com ERR_JWS_INVALID, porque um JWT sem exp tem formato inválido.", explicacao: "O formato não depende das claims. Um JWT sem exp é um JWS perfeitamente válido." },
+        { texto: "É aceito: a assinatura e as claims conferem, e ele nunca expira.", correta: true, explicacao: "Sem requiredClaims: [\"exp\"], nada obriga a claim a existir. A assinatura confere, iss e aud batem, e o token nunca expira." },
+      ],
+    },
+    {
+      enunciado: "O serviço de pedidos aceita um token legítimo, dentro da validade, que o login emitiu para o serviço de relatórios. Qual verificação está faltando?",
+      alternativas: [
+        { texto: "A da assinatura, porque o token devia ter sido recusado pela chave.", explicacao: "Os dois serviços confiam no mesmo emissor, então a assinatura confere. O token é legítimo, só que para outro destinatário." },
+        { texto: "A do emissor (issuer).", explicacao: "O emissor é o mesmo login, então o iss bate. O que diferencia os tokens é o destinatário." },
+        { texto: "A do destinatário: audience.", correta: true, explicacao: "O aud diz para qual API o token foi emitido. A RFC 8725 manda conferi-lo; sem isso, um token de um serviço abre todos os que usam o mesmo emissor." },
+      ],
+    },
+    {
+      enunciado: "Um token assinado com o segredo correto, mas com alg HS512, chega numa API configurada com algorithms: [\"HS256\"]. O que acontece e por quê?",
+      alternativas: [
+        { texto: "É aceito, porque a assinatura confere com o segredo da API.", explicacao: "A lista de algoritmos é conferida antes e independentemente da assinatura." },
+        { texto: "É recusado com ERR_JOSE_ALG_NOT_ALLOWED: quem decide o algoritmo é a API.", correta: true, explicacao: "O alg vem no token, escrito por quem o montou. Fixar a lista é o que fecha os ataques de troca de algoritmo." },
+        { texto: "É recusado com ERR_JWS_SIGNATURE_VERIFICATION_FAILED, porque HS512 gera uma assinatura de tamanho diferente.", explicacao: "A recusa acontece antes de qualquer cálculo de assinatura, pela lista de algoritmos permitidos." },
+      ],
+    },
+    {
+      enunciado: "A API recebe um token com assinatura válida, dentro da validade, com papel leitor, na rota que exige admin. O que ela deve responder?",
+      alternativas: [
+        { texto: "403: a identidade é conhecida, só não tem permissão para a rota.", correta: true, explicacao: "A autenticação passou. Repetir com o mesmo token não muda nada. Com escopos OAuth, a RFC 6750 sugere error=\"insufficient_scope\"." },
+        { texto: "401 com error=\"invalid_token\", para o cliente pedir um token novo.", explicacao: "O token é válido. Um token novo do mesmo usuário teria o mesmo papel; o problema é de autorização." },
+        { texto: "400, porque o token não traz a claim que a rota precisa.", explicacao: "400 é para requisição malformada. A requisição está correta; o usuário é que não tem permissão." },
+      ],
+    },
+  ]}
+/>

@@ -1,0 +1,6 @@
+# Correção de referência da etapa 1 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# Os tokens valiam 20 segundos; passam a valer 15 minutos.
+services:
+  api:
+    environment:
+      JWT_VALIDADE: 900

@@ -1,0 +1,332 @@
+---
+titulo: "OAuth 2 e OpenID Connect"
+resumo: "OAuth 2 é autorização delegada; o OpenID Connect acrescenta a autenticação, com o ID Token e o UserInfo. O fluxo recomendado (authorization code + PKCE, RFC 9700 e RFC 10017), por que implicit e password estão descontinuados, o aud do access token, client credentials e API keys entre serviços, e quando trocar o login próprio por um provedor de identidade."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “nosso login já é OAuth, né?”
+
+Na reunião de planejamento, o produto pede “login com a conta da empresa” para um cliente grande. Alguém diz que é fácil, porque “a gente já usa OAuth: o token vai no `Authorization: Bearer`”. Outra pessoa sugere “fazer o login via OAuth, com o usuário digitando a senha no nosso formulário e a gente trocando por um token”. Uma terceira pergunta se o token que vem do provedor pode ir direto para a API.
+
+São três frases imprecisas, e cada uma leva a uma decisão diferente. Esta aula não implementa um fluxo OAuth: ela dá o vocabulário e os critérios para você explicar o que cada coisa é, reconhecer o fluxo certo e decidir quando o login próprio, que o curso inteiro construiu, deve dar lugar a um provedor de identidade.
+
+## O conceito: delegar acesso não é dizer quem é
+
+### OAuth 2: autorização delegada
+
+A RFC 6749 (outubro de 2012) define o OAuth 2.0 como um *framework* de **autorização**: ele permite que um aplicativo de terceiros obtenha acesso **limitado** a um serviço HTTP, em nome do dono do recurso ou em nome próprio. O exemplo típico: um aplicativo de relatórios quer ler as suas planilhas num serviço de arquivos, sem que você entregue a ele a sua senha desse serviço.
+
+Os quatro papéis da RFC (seção 1.1):
+
+| Papel | No exemplo | No seu mundo |
+|---|---|---|
+| *Resource owner* (dono do recurso) | Você | O usuário |
+| *Client* (cliente) | O aplicativo de relatórios | O front, o app mobile, outro serviço |
+| *Authorization server* (servidor de autorização) | O login do serviço de arquivos | O provedor de identidade (Keycloak, Entra ID, Auth0, Cognito) |
+| *Resource server* (servidor de recursos) | A API de arquivos | A sua API |
+
+O resultado do fluxo é um **access token**: uma credencial para chamar a API, com escopo (`scope`) e validade. A RFC 6749 diz que esse token é, em geral, **opaco para o cliente**: o aplicativo não precisa entendê-lo, só repassá-lo. E é aí que mora o mito: o access token diz o que o portador **pode fazer** numa API, não diz ao aplicativo **quem fez login**. A RFC 6749 nem define como o usuário se autentica no servidor de autorização (seção 3.1: “fora do escopo desta especificação”).
+
+### OpenID Connect: a camada de identidade
+
+O OpenID Connect (OIDC Core 1.0) se define como “uma camada simples de identidade sobre o protocolo OAuth 2.0”. Ele reaproveita o fluxo e acrescenta:
+
+- o escopo **`openid`**, obrigatório em toda requisição OIDC (seção 3.1.2.1);
+- o **ID Token**: um JWT **para o aplicativo**, dizendo quem se autenticou. Claims obrigatórias: `iss`, `sub`, `aud`, `exp`, `iat`. O `aud` **tem de conter o `client_id` do aplicativo** (seção 2), e o `nonce` liga o token à requisição que o aplicativo fez;
+- o **UserInfo** (seção 5.3): um endpoint que devolve dados do usuário (nome, e-mail) para quem apresenta um access token;
+- a **descoberta** (OpenID Connect Discovery): um documento em `/.well-known/openid-configuration` com os endereços do provedor, inclusive o `jwks_uri` da aula [Assinatura e chaves](../../medio/assinatura-chaves/).
+
+Resumindo em uma linha: **OAuth entrega ao aplicativo uma chave para a API; OIDC entrega também um documento dizendo quem é o usuário.**
+
+### O fluxo recomendado: authorization code com PKCE
+
+1. O aplicativo gera um segredo de uso único, o `code_verifier`, e calcula o hash dele, o `code_challenge` (PKCE, RFC 7636).
+2. O navegador é redirecionado ao provedor com o `code_challenge`. O usuário faz login **no provedor**: a senha nunca passa pelo aplicativo.
+3. O provedor redireciona de volta com um **código** de uso único.
+4. O aplicativo troca o código pelos tokens, enviando o `code_verifier`. O provedor confere se o hash bate com o `code_challenge` do passo 2. Quem interceptou só o código não tem o `verifier`, e a troca falha.
+
+O que dizem as boas práticas atuais:
+
+- **RFC 9700** (*OAuth 2.0 Security Best Current Practice*, janeiro de 2025, BCP 240): clientes públicos **devem** usar PKCE, e para clientes confidenciais ele é recomendado (seção 2.1.1); o fluxo **implicit**, que devolvia o token direto na URL, **não deveria** ser usado (seção 2.1.2); o fluxo **password** (*resource owner password credentials*), em que o aplicativo recebe a senha do usuário, **não deve** ser usado (seção 2.4).
+- **RFC 10017** (*OAuth 2.0 for Browser-Based Applications*, agosto de 2026, BCP 212): para aplicações no navegador, apresenta as arquiteturas em ordem decrescente de segurança e recomenda fortemente o **BFF** para aplicações de negócio (o mesmo BFF da aula [Onde guardar o token no navegador](../../medio/onde-guardar-token/)). Um cliente que roda inteiro no navegador tem de usar PKCE, e o implicit e o password aparecem na seção de padrões desencorajados e descontinuados.
+
+A sugestão da reunião, “o usuário digita a senha no nosso formulário e a gente troca por um token”, é o fluxo password: descontinuado justamente porque ensina o usuário a digitar a senha do provedor em qualquer tela.
+
+### O `aud` do access token
+
+O access token é emitido **para uma API**. A RFC 9700 (seção 2.3) recomenda restringir o token a um servidor de recursos específico, e a RFC 9068, que padroniza access tokens em formato JWT, torna `aud` obrigatório e manda a API recusar o token cujo `aud` não a contém. Ela também exige o cabeçalho `typ: at+jwt` e manda a API conferi-lo, justamente para um ID Token não passar por access token.
+
+É a mesma regra do médio, com outro emissor: a API confere `iss`, `aud`, algoritmo e chave (pelo JWKS do provedor). Trocar o login próprio por um provedor não dispensa nada do que você aprendeu sobre validação.
+
+### Entre serviços: client credentials e API keys
+
+Quando não há usuário (o serviço de faturamento chamando a API de pedidos de madrugada), o OAuth tem o fluxo **client credentials** (RFC 6749, seção 4.4): o serviço se autentica no servidor de autorização com as **próprias** credenciais e recebe um access token, com o `aud` da API de destino. O token é curto, tem escopo e é validado como qualquer outro.
+
+A alternativa mais simples é a **API key**: um valor aleatório e longo, enviado num header, que identifica o **aplicativo**. A troca:
+
+| | API key | Client credentials |
+|---|---|---|
+| Infraestrutura | Nenhuma além de uma tabela | Um servidor de autorização |
+| Validade | Em geral longa, até alguém revogar | Minutos; o serviço pede outro token |
+| Validação | Consulta à tabela a cada requisição | Assinatura e claims, sem consulta (token JWT, RFC 9068), ou introspecção no servidor de autorização (token opaco, RFC 7662) |
+| Escopo | O que a sua tabela guardar | `scope` e `aud` padronizados |
+| Se vazar | Vale até ser revogada | Vale até o token expirar; o segredo do cliente continua precisando de rotação |
+
+Se usar API key: gere com `randomBytes(32)`, guarde só o **hash** (SHA-256 basta, como no refresh token do médio), mande sempre em header, nunca na URL (URLs vão para logs), e tenha um jeito de revogar e rotacionar.
+
+### Login próprio com JWT não é OAuth
+
+O login que o curso construiu (um `POST /entrar` que confere a senha e devolve um JWT) é **autenticação primária** com um token. Não há aplicativo de terceiros, não há delegação, não há servidor de autorização separado. O `Authorization: Bearer` vem da RFC 6750, que nasceu no mundo OAuth, mas usar o formato do header não transforma o login em OAuth. E está tudo bem: para uma API com os próprios usuários e o próprio front, esse desenho é legítimo.
+
+### Quando trocar por um provedor de identidade
+
+Bons motivos:
+
+- **Login único (SSO)** entre vários aplicativos da empresa;
+- **Login corporativo** do cliente (a conta da empresa dele, no Entra ID, por exemplo), ou login social;
+- **MFA, passkeys (WebAuthn)**, bloqueio de conta e recuperação de senha, sem você implementar e manter cada um;
+- **Aplicativos de terceiros** acessando a sua API em nome dos usuários: aí você precisa de OAuth de verdade;
+- Exigência de auditoria ou conformidade que um provedor já atende.
+
+E o custo: uma dependência externa no caminho do login, configuração de clientes e URLs de retorno, e um fluxo de redirecionamento que é mais difícil de depurar do que um `POST /entrar`. Uma API com um front, usuários próprios e nenhum dos motivos acima não ganha nada trocando.
+
+## A analogia: a chave de manobrista e o crachá
+
+O OAuth é a **chave de manobrista**: você entrega ao manobrista (o aplicativo) uma chave que liga o carro e anda alguns quilômetros (o escopo), mas não abre o porta-malas nem a sua casa. Ninguém precisou da sua chave principal (a senha). E a chave não diz quem é o dono do carro: o manobrista só sabe que ela funciona.
+
+O OpenID Connect acrescenta um **crachá** entregue ao manobrista, assinado pela recepção, dizendo “este carro é do hóspede do quarto 512”. O crachá é para o manobrista (o `aud` é o aplicativo), e mostrá-lo ao portão da garagem não abre nada: quem abre o portão é a chave (o access token, com o `aud` da API).
+
+## O diagrama: authorization code com PKCE
+
+```text
+ navegador/app                       provedor (authorization server)              API
+      │ 1. gera code_verifier                    │                                  │
+      │    challenge = SHA-256(verifier)         │                                  │
+      │ 2. redireciona: /authorize?response_type=code                               │
+      │    &client_id=app-web&scope=openid pedidos:ler                              │
+      │    &code_challenge=...&code_challenge_method=S256 ─▶│                      │
+      │                                          │ usuário faz login AQUI           │
+      │ ◀──────── 3. redirect_uri?code=abc ──────│                                  │
+      │ 4. POST /token  code=abc&code_verifier=... ────────▶│                       │
+      │                                          │ SHA-256(verifier) == challenge?  │
+      │ ◀──── ID Token (aud app-web) + access token (aud api-pedidos) ──│           │
+      │ 5. Authorization: Bearer <access token> ────────────────────────────────▶ │
+      │                                          │       confere iss, aud, typ, JWKS│
+```
+
+## Na prática: o que dá para ver sem implementar o fluxo
+
+### 1. A descoberta de um provedor real
+
+`descoberta.ts` lê o documento de descoberta de um provedor público. O Google serve como exemplo porque o documento é público e não exige conta:
+
+```ts
+// Uso: node descoberta.ts <emissor>
+// Lê o documento de descoberta do OpenID Connect: o mapa público do provedor.
+const emissor = process.argv[2] ?? "";
+const resposta = await fetch(new URL("/.well-known/openid-configuration", emissor));
+const doc = (await resposta.json()) as Record<string, unknown>;
+for (const campo of [
+  "issuer", "authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri",
+  "response_types_supported", "grant_types_supported", "code_challenge_methods_supported",
+]) {
+  console.log(campo.padEnd(34), JSON.stringify(doc[campo]));
+}
+```
+
+```bash
+node descoberta.ts https://accounts.google.com
+```
+
+```text
+issuer                             "https://accounts.google.com"
+authorization_endpoint             "https://accounts.google.com/o/oauth2/v2/auth"
+token_endpoint                     "https://oauth2.googleapis.com/token"
+userinfo_endpoint                  "https://openidconnect.googleapis.com/v1/userinfo"
+jwks_uri                           "https://www.googleapis.com/oauth2/v3/certs"
+response_types_supported           ["code","token","id_token","code token","code id_token","token id_token","code token id_token","none"]
+grant_types_supported              ["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:device_code","urn:ietf:params:oauth:grant-type:jwt-bearer"]
+code_challenge_methods_supported   ["plain","S256"]
+```
+
+Saída de 30/11/2026; o provedor pode mudar o documento. Três leituras:
+
+- O `issuer` é o texto exato que a sua API compararia com o `iss`, e o `jwks_uri` é o que você passaria ao `createRemoteJWKSet`.
+- `response_types_supported` ainda tem `token` e `id_token`: o provedor **oferece** o implicit. As boas práticas dizem que o **cliente** não deve usá-lo; o provedor mantém por compatibilidade.
+- `code_challenge_methods_supported` tem `plain` e `S256`. Use `S256`: no `plain`, o `challenge` é o próprio `verifier`, e quem vê a primeira requisição já tem o segredo.
+
+### 2. O PKCE, conferido com a RFC
+
+`pkce.ts` calcula o `code_challenge` do exemplo do apêndice B da RFC 7636 e gera um par novo:
+
+```ts
+import { createHash, randomBytes } from "node:crypto";
+
+// PKCE (RFC 7636): o cliente cria um segredo de uso único (verifier) e manda só o hash dele
+// (challenge) no início do fluxo. Na troca do código pelo token, manda o verifier.
+const desafio = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
+
+// O exemplo do apêndice B da RFC 7636, para conferir a conta:
+const exemplo = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+console.log("RFC 7636, apêndice B:", desafio(exemplo));
+
+// Um par novo, como o cliente faria a cada login:
+const verifier = randomBytes(32).toString("base64url"); // 43 caracteres, o mínimo da RFC
+console.log("code_verifier: ", verifier, `(${verifier.length} caracteres)`);
+console.log("code_challenge:", desafio(verifier));
+```
+
+```bash
+node pkce.ts
+```
+
+```text
+RFC 7636, apêndice B: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+code_verifier:  -CJaZldgPyZPCqoQl2y3afNJiN9HjBA-iHs4jyriRiQ (43 caracteres)
+code_challenge: zh-sjgDPJ6R1cbcFBNj01PLJJvYQz1an6Q3eHX99ulU
+```
+
+A primeira linha é o valor publicado na RFC: a conta é só um SHA-256 em base64url. O `verifier` vale para **um** login e nunca sai do aplicativo antes da troca do código.
+
+### 3. ID Token × access token na API
+
+`dois-tokens.ts` simula o fim de um login OIDC: o provedor emite um ID Token para o aplicativo `app-web` e um access token para a `api-pedidos`, com a mesma chave. Depois, cada token é apresentado a quem o valida:
+
+```ts
+import { SignJWT, jwtVerify, generateKeyPair } from "jose";
+
+// Simula o que um provedor de identidade devolve no fim de um login OIDC: um ID Token,
+// para o APLICATIVO, e um access token, para a API. Mesmo emissor, mesma chave.
+const EMISSOR = "https://idp.exemplo.com";
+const { privateKey, publicKey } = await generateKeyPair("ES256");
+
+const idToken = await new SignJWT({ nonce: "n-4f1c", email: "u7@exemplo.com" })
+  .setProtectedHeader({ alg: "ES256", typ: "JWT" })
+  .setIssuer(EMISSOR).setSubject("u7").setAudience("app-web") // aud = client_id do aplicativo
+  .setIssuedAt().setExpirationTime("5m")
+  .sign(privateKey);
+
+const accessToken = await new SignJWT({ client_id: "app-web", scope: "pedidos:ler" })
+  .setProtectedHeader({ alg: "ES256", typ: "at+jwt" }) // RFC 9068
+  .setIssuer(EMISSOR).setSubject("u7").setAudience("api-pedidos") // aud = a API
+  .setIssuedAt().setExpirationTime("5m").setJti("a-91d2")
+  .sign(privateKey);
+
+// A API de pedidos valida como manda a RFC 9068: typ at+jwt e aud com o próprio nome.
+const daApi = { algorithms: ["ES256"], issuer: EMISSOR, audience: "api-pedidos", typ: "at+jwt" };
+// A mesma API, se esquecesse de conferir o typ.
+const daApiSemTyp = { algorithms: ["ES256"], issuer: EMISSOR, audience: "api-pedidos" };
+// O aplicativo valida o ID Token: aud com o próprio client_id (e, depois, o nonce que ele gerou).
+const doApp = { algorithms: ["ES256"], issuer: EMISSOR, audience: "app-web" };
+
+for (const [quem, opcoes, nome, token] of [
+  ["API", daApi, "access token", accessToken],
+  ["API", daApi, "ID Token", idToken],
+  ["API sem typ", daApiSemTyp, "ID Token", idToken],
+  ["app", doApp, "ID Token", idToken],
+] as const) {
+  try {
+    const { payload } = await jwtVerify(token, publicKey, opcoes);
+    console.log(`${quem} recebe ${nome}: aceito (aud ${payload.aud})`);
+  } catch (erro) {
+    console.log(`${quem} recebe ${nome}: ${(erro as { code: string }).code}: ${(erro as Error).message}`);
+  }
+}
+```
+
+```bash
+node dois-tokens.ts
+```
+
+```text
+API recebe access token: aceito (aud api-pedidos)
+API recebe ID Token: ERR_JWT_CLAIM_VALIDATION_FAILED: unexpected "typ" JWT header value
+API sem typ recebe ID Token: ERR_JWT_CLAIM_VALIDATION_FAILED: unexpected "aud" claim value
+app recebe ID Token: aceito (aud app-web)
+```
+
+Os dois tokens têm o mesmo emissor e assinaturas válidas. O que impede o ID Token de abrir a API é o `typ` (RFC 9068) e, se a API não conferir o `typ`, o `aud`. É a resposta para a terceira frase da reunião: o token que **identifica o usuário para o aplicativo** não é o que **dá acesso à API**.
+
+### 4. O formato do client credentials
+
+Para referência, a requisição de um serviço ao servidor de autorização (RFC 6749, seção 4.4.2), com o cliente autenticado por HTTP Basic; muitos provedores também aceitam uma asserção assinada com chave privada no lugar do segredo:
+
+```http
+POST /token HTTP/1.1
+Host: idp.exemplo.com
+Authorization: Basic <base64 de client_id:client_secret>
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=client_credentials&scope=pedidos:ler
+```
+
+O `client_secret` é um segredo como o do HS256: vem do cofre, nunca do Git.
+
+<Callout tipo="atencao">
+O `email` do ID Token não é identificador. O OIDC Core (seção 5.7) diz que só o par `iss` + `sub` identifica o usuário de forma única e estável, e proíbe usar `email`, `phone_number`, `preferred_username` ou `name` para isso: o e-mail muda, pode ser reaproveitado, e nem sempre foi verificado (há a claim `email_verified` para dizer isso). É o par `iss` + `sub` que a sua tabela de usuários deve guardar.
+</Callout>
+
+## Resumo
+
+- **OAuth 2** (RFC 6749) é autorização **delegada**: um aplicativo recebe um access token para chamar uma API, sem receber a senha. O token não diz ao aplicativo quem fez login.
+- **OpenID Connect** acrescenta a autenticação: escopo `openid`, **ID Token** (JWT com `aud` = `client_id`), **UserInfo** e descoberta.
+- Fluxo recomendado: **authorization code + PKCE** (RFC 9700; RFC 10017 para o navegador, com o BFF à frente). **Implicit** e **password** estão descontinuados.
+- O access token tem o `aud` da API; a API confere `iss`, `aud`, `typ`, algoritmo e chave. ID Token não é credencial de API.
+- Entre serviços: **client credentials** (token curto, padronizado) ou **API key** (simples, longa, guardada como hash).
+- Login próprio com JWT **não é OAuth**, e não precisa ser. Troque por um provedor quando houver SSO, login corporativo, MFA/passkeys ou terceiros acessando a API.
+
+<NaReuniao
+  frases={[
+    "O nosso login não é OAuth: é autenticação própria com um JWT. OAuth é para um aplicativo acessar uma API em nome do usuário, sem receber a senha.",
+    "Para login com a conta da empresa do cliente, o caminho é OpenID Connect com authorization code e PKCE. O usuário digita a senha no provedor, nunca no nosso formulário.",
+    "O ID Token é para o front saber quem entrou; para a API vale o access token, com o aud dela. A API continua conferindo iss, aud e a chave pelo JWKS do provedor.",
+  ]}
+  mitos={[
+    { mito: "OAuth é um protocolo de login.", verdade: "OAuth 2 é autorização delegada: entrega um access token para uma API. Quem acrescenta a autenticação, com o ID Token, é o OpenID Connect." },
+    { mito: "Se o token vem no Authorization: Bearer, é OAuth.", verdade: "Bearer é o formato de envio da RFC 6750. Um login próprio que devolve JWT usa esse formato sem ter delegação, cliente de terceiros nem servidor de autorização." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/avancado/oauth-oidc"
+  perguntas={[
+    {
+      enunciado: "Uma SPA nova vai usar o provedor de identidade da empresa para o login. Qual fluxo as boas práticas atuais indicam?",
+      alternativas: [
+        { texto: "Implicit, que foi criado para aplicações no navegador.", explicacao: "Foi, e a RFC 9700 diz que o cliente não deveria usá-lo: o token volta na URL. A RFC 10017 o lista entre os padrões descontinuados." },
+        { texto: "Password: a SPA recebe usuário e senha e troca por tokens.", explicacao: "A RFC 9700 proíbe esse fluxo. Ele expõe a senha do provedor a cada aplicativo." },
+        { texto: "Authorization code com PKCE, de preferência com um BFF.", correta: true, explicacao: "É o fluxo da RFC 9700 e da RFC 10017, que recomenda fortemente o BFF para aplicações de negócio." },
+        { texto: "Client credentials, com o client_secret embutido no JavaScript da SPA.", explicacao: "Client credentials é para serviço sem usuário. E um segredo no JavaScript do navegador é público." },
+      ],
+    },
+    {
+      enunciado: "O front passou a mandar o ID Token no Authorization: Bearer para a API de pedidos. Mesmo emissor, assinatura válida. A API deve aceitar?",
+      alternativas: [
+        { texto: "Sim: é um JWT assinado pelo provedor em que a API já confia.", explicacao: "Confiar no emissor não basta. O ID Token foi emitido para o aplicativo, não para a API." },
+        { texto: "Não: o aud do ID Token é o client_id do aplicativo, não a API.", correta: true, explicacao: "O ID Token diz ao aplicativo quem entrou. A API aceita o access token com o aud dela; com a RFC 9068, também confere o typ at+jwt." },
+        { texto: "Sim, desde que ele traga o e-mail verificado do usuário na carga.", explicacao: "O e-mail não muda o destinatário do token. E e-mail nem é identificador estável." },
+      ],
+    },
+    {
+      enunciado: "O serviço de faturamento chama a API de pedidos toda madrugada, sem nenhum usuário envolvido. Qual opção do OAuth atende?",
+      alternativas: [
+        { texto: "Client credentials: o serviço pede um token com as próprias credenciais.", correta: true, explicacao: "RFC 6749, seção 4.4. O token é curto, tem escopo e o aud da API de pedidos." },
+        { texto: "Guardar o token de um admin e reaproveitá-lo em todas as chamadas noturnas.", explicacao: "O token expira, carrega a identidade de uma pessoa e mistura as permissões dela com as do serviço." },
+        { texto: "O fluxo password, com uma conta de usuário criada para o serviço.", explicacao: "O fluxo password não deve ser usado (RFC 9700). E o serviço não é um usuário." },
+      ],
+    },
+    {
+      enunciado: "Na reunião, alguém afirma que a API “já usa OAuth” porque o login devolve um JWT que vai no Authorization: Bearer. O que é correto dizer?",
+      alternativas: [
+        { texto: "Está certo: qualquer token Bearer é um access token OAuth.", explicacao: "O formato Bearer vem da RFC 6750, mas o OAuth é o fluxo de delegação, que esse login não tem." },
+        { texto: "Está errado: é login próprio com JWT, sem delegação a um terceiro.", correta: true, explicacao: "Usar o header da RFC 6750 não faz do login um fluxo OAuth. É autenticação primária, e isso é um desenho válido." },
+        { texto: "Está certo, desde que o JWT tenha a claim scope.", explicacao: "Pôr scope num token não cria um cliente de terceiros nem um servidor de autorização." },
+        { texto: "Está errado, e por isso a API precisa migrar para um provedor de identidade.", explicacao: "Não ser OAuth não é um defeito. Login próprio com JWT é legítimo quando não há SSO, terceiros ou login corporativo." },
+      ],
+    },
+  ]}
+/>

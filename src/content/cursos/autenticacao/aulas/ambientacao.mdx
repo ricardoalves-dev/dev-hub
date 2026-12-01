@@ -1,0 +1,208 @@
+---
+titulo: "Como uma API sabe quem você é"
+resumo: "O HTTP não guarda estado, então cada requisição precisa provar quem é: o mapa do curso, os dois eixos que mais se confundem (sessão × token e cookie × header) e como subir o kit de ferramentas do laboratório."
+duracao: "20 min"
+---
+
+import Callout from "../../../../components/Callout.astro";
+import NaReuniao from "../../../../components/NaReuniao.astro";
+import Quiz from "../../../../components/Quiz.astro";
+
+## O problema: “mas o usuário já está logado”
+
+O incidente chega assim: “o usuário faz login, abre a tela seguinte e toma 401”. Na reunião, alguém diz que “a sessão caiu”, outra pessoa sugere “trocar para JWT, que é mais seguro”, um terceiro lembra que “o certo é guardar o token em cookie”, e alguém pergunta se o token “é criptografado”. Cada frase tem um pedaço de verdade, e nenhuma ajuda a descobrir por que **aquela** requisição chegou sem uma prova que a API aceitasse.
+
+A confusão vem de uma imagem errada: a de que a API “lembra” que você fez login, como se houvesse uma conexão aberta entre o navegador e o servidor durante todo o uso. Não há. E é por isso que existem cookies, sessões, tokens e todo o resto deste curso.
+
+## O conceito: o HTTP não guarda estado
+
+O HTTP é um protocolo **sem estado** (*stateless*): cada requisição é independente, e o servidor não tem, no protocolo, nenhum jeito de saber que duas requisições vieram da mesma pessoa. A conexão TCP pode até ser reaproveitada entre requisições (o keep-alive da aula [HTTP por dentro](../../redes/medio/http-por-dentro/)), mas isso é otimização de transporte: um proxy ou balanceador no caminho pode misturar requisições de vários usuários na mesma conexão, ou espalhar as de um usuário por várias.
+
+Consequência: **toda requisição protegida precisa carregar uma prova de quem a fez**. Essa prova é a **credencial**. Mandar usuário e senha em toda requisição funcionaria, mas é caro (conferir senha é lento de propósito, como você vai ver na aula de senhas) e arriscado (a senha viajaria o tempo todo). Por isso quase todo sistema faz uma troca:
+
+1. **Login:** o cliente apresenta uma credencial forte e cara de conferir, a senha, **uma vez**.
+2. A API devolve uma **credencial temporária**, barata de conferir: um identificador de sessão ou um token.
+3. **Cada requisição seguinte** leva essa credencial temporária, e a API a confere de novo, do zero, toda vez.
+
+“Estar logado” é só isto: ter uma credencial temporária que a API ainda aceita.
+
+### Dois eixos que não são o mesmo eixo
+
+A maior fonte de bobagem em reunião é misturar duas perguntas independentes:
+
+| Pergunta | Opções | Aula |
+|---|---|---|
+| **Onde mora o estado** (quem é o usuário, até quando vale)? | No **servidor**: a credencial é um id aleatório que aponta para uma sessão guardada na API, no Redis ou no banco. No **próprio token**: a credencial carrega os dados e uma assinatura (é o JWT) | Básico 03 e 04 |
+| **Como a credencial viaja** em cada requisição? | Num **cookie**, que o navegador envia sozinho. No header **`Authorization`**, que o código do cliente precisa pôr | Básico 01 e 03, médio 03 |
+
+As combinações existem todas: id de sessão em cookie (o clássico), JWT no header `Authorization: Bearer` (o comum em APIs REST), JWT dentro de cookie, e até id opaco no header. “Trocar sessão por JWT” e “trocar header por cookie” são decisões diferentes, com riscos diferentes. Quem separa os dois eixos já evita metade das discussões.
+
+<Callout tipo="atencao">
+Este curso trata de autenticação **em APIs HTTP**: login próprio, sessão, cookies e JWT. “Estar no domínio”, Active Directory, Kerberos e LDAP são outro assunto e ficam fora do escopo, assim como implementar um provedor de identidade. OAuth 2 e OpenID Connect aparecem no avançado, no nível de saber explicar e saber quando usar.
+</Callout>
+
+## A analogia: a pulseira do evento
+
+Na entrada de um festival, você mostra o documento e o ingresso uma vez (o login). Em troca, recebe uma pulseira (a credencial temporária). Dali em diante, cada segurança na porta de cada palco só olha a pulseira: ninguém lembra de você, e ninguém pede o documento de novo.
+
+Há dois tipos de pulseira. Uma tem só um número, e o segurança consulta uma lista na prancheta para saber se aquele número vale e para qual área (a **sessão** no servidor). A outra tem impresso “área VIP, válida até 23h”, com um selo difícil de falsificar, e o segurança só confere o selo (o **token assinado**). A primeira dá para cancelar riscando o número na lista; a segunda vale até o horário impresso, a menos que todo segurança receba uma lista de pulseiras canceladas. Essa diferença volta várias vezes no curso.
+
+## O diagrama: a prova em cada requisição
+
+```text
+ cliente                                                   API
+    │  POST /login {usuario, senha}                          │
+    │ ─────────────────────────────────────────────────────▶ │ confere a senha (lento, uma vez)
+    │  200 + credencial temporária                           │
+    │ ◀───────────────────────────────────────────────────── │ (Set-Cookie: sessao=…  ou  {"token": "…"})
+    │                                                        │
+    │  GET /api/pedidos  + credencial                        │
+    │ ─────────────────────────────────────────────────────▶ │ confere a credencial (rápido, toda vez)
+    │  200                                                   │
+    │ ◀───────────────────────────────────────────────────── │
+    │                                                        │
+    │  GET /api/pedidos  (sem credencial, ou expirada)       │
+    │ ─────────────────────────────────────────────────────▶ │ não sabe quem é
+    │  401 + WWW-Authenticate                                │
+    │ ◀───────────────────────────────────────────────────── │
+```
+
+Repare na terceira requisição: para a API, ela não tem relação nenhuma com as duas primeiras. Se a credencial não veio, ou veio e não vale, o login de cinco segundos atrás não conta.
+
+## Na prática: um servidor que não lembra de ninguém
+
+O curso usa Node 24, que executa `.ts` direto (`node arquivo.ts`, com remoção de tipos nativa), sem etapa de build. Crie uma pasta de estudo, que serve para todas as aulas, e marque-a como ESM, porque os exemplos usam `import` e `await` no topo do arquivo:
+
+```bash
+npm init -y
+npm pkg set type=module
+```
+
+Nela, crie `quem-e-voce.ts`:
+
+```ts
+import { createServer } from "node:http";
+
+let contador = 0;
+
+const servidor = createServer((req, res) => {
+  contador += 1;
+  const prova = req.headers.authorization ?? "(nenhuma)";
+  console.log(`requisição ${contador}: ${req.method} ${req.url} | Authorization: ${prova}`);
+  res.end(`Requisição ${contador}. Não sei quem você é, a não ser pelo que veio nesta requisição.\n`);
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log("ouvindo em http://127.0.0.1:3000"));
+```
+
+Rode com `node quem-e-voce.ts` e, noutro terminal, faça três chamadas, só a segunda com uma credencial:
+
+```bash
+curl -s http://127.0.0.1:3000/perfil
+curl -s -H "Authorization: Bearer abc123" http://127.0.0.1:3000/perfil
+curl -s http://127.0.0.1:3000/perfil
+```
+
+O log do servidor:
+
+```text
+ouvindo em http://127.0.0.1:3000
+requisição 1: GET /perfil | Authorization: (nenhuma)
+requisição 2: GET /perfil | Authorization: Bearer abc123
+requisição 3: GET /perfil | Authorization: (nenhuma)
+```
+
+A terceira requisição veio do mesmo terminal, segundos depois da segunda, e chegou tão “anônima” quanto a primeira. O `contador` só prova que o **processo** guarda estado na memória dele; o protocolo não liga uma requisição à outra. Tudo o que o servidor sabe sobre quem chama está nos headers daquela requisição. O curso inteiro é sobre o que pôr ali, como conferir e onde isso dá errado. Pare o servidor com `Ctrl+C`.
+
+### O kit de ferramentas do laboratório
+
+Os exemplos de código das aulas rodam no seu Node. Para os chamados do laboratório (e para decodificar e montar tokens sem instalar nada), cada cenário tem um serviço `ferramentas`: o mesmo kit `nicolaka/netshoot` do curso de Redes, com Node 24. Baixe o zip do [laboratório](../projeto/), entre na pasta `cenarios/etapa-1` e suba só esse serviço:
+
+```bash
+docker compose up -d ferramentas
+```
+
+Saída resumida (o nome do projeto vem da pasta, `etapa-1`):
+
+```text
+ Network etapa-1_default  Created
+ Container etapa-1-ferramentas-1  Created
+ Container etapa-1-ferramentas-1  Started
+```
+
+Abra um shell no kit com `docker compose exec ferramentas bash`. Dentro do contêiner, confira o kit e decodifique o primeiro pedaço de um JWT (você vai entender esse pedaço na aula 04):
+
+```bash
+node --version
+curl --version | head -1
+node -e 'console.log(Buffer.from(process.argv[1], "base64url").toString())' eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+```
+
+```text
+v24.22.2
+curl 8.21.0 (x86_64-alpine-linux-musl) libcurl/8.21.0 OpenSSL/3.5.7 zlib/1.3.2 brotli/1.2.0 zstd/1.5.7 c-ares/1.34.6 libidn2/2.3.8 libpsl/0.21.5 nghttp2/1.69.0
+{"alg":"HS256","typ":"JWT"}
+```
+
+Saia com `exit` e derrube tudo com `docker compose down`. Quando for resolver o chamado da etapa 1, aí sim você sobe o cenário inteiro com `docker compose up -d`, como diz o `CHAMADO.md`.
+
+## O caminho do curso
+
+| Etapa | O que você ganha |
+|---|---|
+| **Básico** | O vocabulário preciso: autenticação × autorização e 401 × 403, como guardar senha, cookies e sessão no servidor, e o JWT desmontado parte por parte. |
+| **Médio** | O JWT na sua API: validar em TypeScript com a `jose`, assinatura e chaves (HS256 × RS256, JWKS, rotação), onde guardar o token no navegador e refresh, logout e revogação. |
+| **Avançado** | Ataques a JWT (e o que a biblioteca já bloqueia), autorização de verdade (IDOR), OAuth 2 e OpenID Connect sem mistério, e o método de diagnóstico. |
+| **Laboratório** | Oito chamados em Docker Compose: cinco do tipo “não funciona” e três de pentest, do tipo “funciona, mas não deveria”, em que você prova a falha antes de fechá-la. |
+
+O [laboratório de diagnóstico](../projeto/) é o projeto final, e cada aula prepara pelo menos um chamado. Comece pelo básico, com [Autenticação × autorização](../basico/autenticacao-autorizacao/).
+
+## Resumo
+
+- O HTTP não guarda estado: cada requisição protegida precisa trazer uma credencial, e a API a confere toda vez.
+- O login troca uma credencial cara (a senha, uma vez) por uma temporária e barata de conferir (id de sessão ou token). “Estar logado” é ter uma credencial temporária ainda aceita.
+- **Onde mora o estado** (sessão no servidor × dados no token) e **como a credencial viaja** (cookie × header `Authorization`) são eixos independentes.
+- Active Directory, Kerberos, LDAP e “estar no domínio” estão fora do escopo.
+- O serviço `ferramentas` de cada cenário traz `curl`, `openssl` e Node 24 para decodificar e montar tokens sem instalar nada.
+
+<NaReuniao
+  frases={[
+    "A API não lembra do login: cada requisição traz a credencial ou toma 401. Então a pergunta é se a credencial está chegando nesta chamada, e se ainda vale.",
+    "Sessão ou JWT é sobre onde fica o estado; cookie ou header é sobre como a credencial viaja. Vamos decidir uma coisa de cada vez.",
+    "Dá para guardar um JWT em cookie, e dá para mandar um id de sessão no header. Trocar um não obriga a trocar o outro.",
+  ]}
+  mitos={[
+    { mito: "Depois do login, o servidor mantém o usuário conectado.", verdade: "O HTTP é sem estado: o servidor só reconhece o usuário pela credencial que vem em cada requisição. Sem ela, o login anterior não conta." },
+    { mito: "Cookie e JWT são alternativas: ou se usa um, ou o outro.", verdade: "Cookie é um meio de transporte; JWT é um formato de credencial. Um JWT pode viajar num cookie, e uma sessão pode ser referida por um id no header." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/ambientacao"
+  perguntas={[
+    {
+      enunciado: "Por que uma API precisa receber uma credencial em toda requisição, e não só no login?",
+      alternativas: [
+        { texto: "Porque o HTTP não guarda estado entre uma requisição e outra.", correta: true, explicacao: "Nada no protocolo liga uma requisição às anteriores do mesmo cliente: cada uma é independente. A credencial em cada uma é o que permite à API saber quem está chamando." },
+        { texto: "Porque a conexão TCP é fechada depois de cada requisição, e o login se perde junto com ela.", explicacao: "Com keep-alive a conexão é reaproveitada, e mesmo assim o HTTP não associa identidade a ela. Proxies podem misturar usuários numa conexão." },
+        { texto: "Porque o TLS renegocia a chave a cada requisição.", explicacao: "O TLS não renegocia por requisição nem trata de identidade do usuário da API. A razão é o HTTP ser sem estado." },
+      ],
+    },
+    {
+      enunciado: "Um colega propõe “trocar o cookie por JWT para ficar stateless”. O que está misturado nessa frase?",
+      alternativas: [
+        { texto: "Nada: cookie sempre implica sessão guardada no servidor, e JWT sempre viaja no header Authorization.", explicacao: "Não há essa amarração. Um JWT pode ir num cookie, e um id de sessão pode ir num header." },
+        { texto: "Transporte e formato: cookie é como a credencial viaja; JWT é um formato.", correta: true, explicacao: "O JWT carrega o estado no próprio token, e isso independe de como ele viaja. Deixar de guardar sessão no servidor é uma decisão; parar de usar cookie é outra. Dá para ter JWT dentro de cookie." },
+        { texto: "Segurança e desempenho: JWT é mais seguro por ser assinado, e cookie é mais rápido por ir sozinho.", explicacao: "Nenhum dos dois é “mais seguro” em si. Cada combinação tem riscos próprios, discutidos no médio." },
+      ],
+    },
+    {
+      enunciado: "O servidor do exemplo tinha um contador que crescia a cada requisição. O que isso prova?",
+      alternativas: [
+        { texto: "Que o HTTP guarda estado entre requisições do mesmo cliente, por meio do keep-alive.", explicacao: "O contador está na memória do processo e conta requisições de qualquer cliente. O protocolo não identificou ninguém." },
+        { texto: "Que a terceira requisição foi reconhecida como sendo do mesmo usuário da segunda.", explicacao: "O log mostra o contrário: a terceira chegou sem credencial, tão anônima quanto a primeira." },
+        { texto: "Só que o processo do servidor guarda dados na própria memória, não que ele reconheça quem chama.", correta: true, explicacao: "Sem credencial, quem chama continua desconhecido: estado do processo não é identidade do cliente. É por isso que a sessão precisa de um id enviado pelo cliente." },
+      ],
+    },
+  ]}
+/>

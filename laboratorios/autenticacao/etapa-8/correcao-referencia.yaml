@@ -1,0 +1,6 @@
+# Correção de referência da etapa 8 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# O segredo passa a ser aleatório, com bytes suficientes, em vez de uma palavra do dia a dia.
+services:
+  api:
+    environment:
+      JWT_SEGREDO: bcdda9b00ca43ec43ddfd6eb08fe4ab1fda588f3cbd0f3cd6d9c0c46a097d5b4

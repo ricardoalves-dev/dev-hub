@@ -1,0 +1,415 @@
+---
+titulo: "Expiração, refresh e logout"
+resumo: "Access token curto + refresh token, rotação com detecção de reuso (RFC 9700), o que um logout precisa fazer e a resposta precisa para “dá para revogar um JWT?”: denylist por jti e versão de token, com o custo de cada uma. Fecha com a retrospectiva do nível médio."
+duracao: "55 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “JWT não dá para revogar”
+
+Um funcionário foi desligado às 10h. Às 10h15, o log mostra o usuário dele ainda chamando a API. Na reunião de incidente, alguém explica: “a gente usa JWT, e JWT não dá para revogar; o token dele vale até expirar”. Outra pessoa pergunta quando expira. A resposta é “em 24 horas”, e a sala entende que o problema não era o JWT.
+
+A frase da reunião mistura três coisas: quanto tempo um token vale, como o usuário continua logado sem um token longo, e o que a API pode fazer para cortar um acesso **antes** do `exp`. Esta aula separa as três, mostra o desenho padrão (access token curto e refresh token com rotação) e dá a resposta precisa para a pergunta de revogação, com o custo de cada opção.
+
+## O conceito: validade curta, renovação controlada, revogação com estado
+
+### A troca da validade
+
+O access token (o JWT que vai no `Authorization`) se valida **sozinho**: a API confere a assinatura e o `exp` sem consultar nada. É isso que o torna barato, e é isso que faz um token vazado valer até o `exp`. A validade é, portanto, **a janela de estrago** de um token roubado:
+
+- longa (horas, dias): o usuário quase nunca faz login, e um token vazado vale horas ou dias;
+- curta (minutos): um vazamento vale minutos, mas o usuário teria de digitar a senha a toda hora.
+
+A saída é separar os dois papéis em dois tokens.
+
+### Access token curto + refresh token
+
+- **Access token**: o JWT, com validade de **minutos** (5 a 15 é comum). Vai em toda chamada à API.
+- **Refresh token** (RFC 6749, seção 1.5): uma credencial de validade longa (dias ou semanas) que serve **só** para pedir um access token novo, numa única rota de renovação. Não vai para as outras rotas da API.
+
+Quando o access token expira, o cliente chama a renovação com o refresh token e recebe um access token novo, sem pedir a senha. O usuário continua logado por semanas; um access token roubado vale minutos.
+
+O refresh token **não precisa ser JWT**, e em geral é melhor que não seja: um valor aleatório e opaco (`randomBytes(32)`), guardado no servidor. Como toda renovação passa pelo servidor de qualquer jeito, é ali que mora o estado, e é ali que se revoga. O servidor guarda o **hash** do refresh token, não o token: se o banco vazar, o que vazou não serve para renovar. Como o token é aleatório com 256 bits, um SHA-256 basta; o hash lento da aula de senhas existe para compensar senhas fracas, que não é o caso.
+
+No navegador, o refresh token vai num cookie `HttpOnly`, `Secure`, `SameSite=Strict`, restrito por `Path` à rota de renovação, para não viajar nas outras chamadas. Com isso, a rota de renovação é uma rota com cookie e precisa da defesa de CSRF da aula anterior.
+
+### Rotação com detecção de reuso
+
+Um refresh token que vale semanas é uma credencial valiosa. A RFC 9700 (*OAuth 2.0 Security Best Current Practice*, seção 4.14.2) descreve a **rotação**:
+
+1. A cada renovação, o servidor devolve um access token **e um refresh token novo**, e invalida o que acabou de ser usado. Cada refresh token vale **uma** troca.
+2. Se um refresh token **já usado** aparecer de novo, alguém tem uma cópia. O servidor **não tem como saber** qual dos dois lados é o legítimo (a vítima pode ter o mais novo, ou o atacante pode ter renovado primeiro), então **revoga a família inteira**: todos os refresh tokens descendentes daquele login. Os dois lados caem, e o legítimo faz login de novo.
+
+A RFC 9700 trata de OAuth, mas a lógica vale para o login próprio: ela exige que refresh tokens de clientes públicos (como uma SPA) sejam rotacionados ou presos ao cliente por criptografia (*sender-constrained*, como o DPoP).
+
+<Callout tipo="atencao">
+A rotação estrita tem um efeito colateral conhecido: duas abas renovando ao mesmo tempo, com o mesmo refresh token, parecem reuso, e a família cai. Os remédios usuais são o front garantir uma renovação por vez (uma promessa compartilhada entre as chamadas, ou um `BroadcastChannel` entre as abas) ou o servidor aceitar o refresh token anterior por alguns segundos depois da troca. A segunda opção abre uma pequena janela para o atacante, e precisa ser uma decisão consciente.
+</Callout>
+
+### O que um logout precisa fazer
+
+Logout é encerrar **a sessão**, e a sessão agora é o par de tokens:
+
+- **Revogar a família do refresh token** no servidor. Sem isso, uma cópia do refresh token continua gerando access tokens.
+- Apagar o cookie no navegador (`Max-Age=0`) e descartar o access token da memória.
+- O **access token** emitido antes do logout continua válido até o `exp`. Com validade de minutos, muitos sistemas aceitam essa janela. Se não for aceitável, entra a revogação.
+
+### “Dá para revogar um JWT?”
+
+Dá. O que não dá é revogar **sem estado**. As opções, da mais barata à mais completa:
+
+| Opção | Como funciona | Custo por requisição | Revoga o quê | Estado guardado |
+|---|---|---|---|---|
+| **Esperar o `exp`** | Nada: o token curto morre sozinho | Nenhum | Nada antes do `exp` | Nenhum |
+| **Denylist por `jti`** | Cada token tem um `jti` único; revogar é pôr o `jti` numa lista que a API consulta | Uma consulta (em geral, Redis) | Um token específico | Um `jti` por token revogado, **só até o `exp` dele** |
+| **Versão de token por usuário** | O token leva `ver`; o usuário tem uma versão no banco; revogar é incrementar | Uma consulta da versão do usuário (cacheável) | Todos os tokens do usuário, de todos os aparelhos | Um número por usuário |
+| **Sessão consultada a cada requisição** | O token só aponta para uma sessão no servidor | Uma consulta | Qualquer coisa, na hora | Uma sessão por login: é a sessão do básico, com outra embalagem |
+
+Toda opção além da primeira faz a API **consultar alguma coisa** a cada requisição. Esse é o custo: o access token deixa de ser *stateless*, e a vantagem de “validar sem consultar nada” passa a valer só em parte. Por outro lado, o estado é pequeno: a denylist só guarda tokens revogados e ainda não expirados, e com access tokens de minutos ela cabe na memória de um Redis com TTL igual ao `exp`.
+
+A versão de token resolve o caso mais comum, o “sair de todos os aparelhos” (troca de senha, conta comprometida, funcionário desligado), com um único número por usuário. A denylist resolve o logout de **um** aparelho com efeito imediato.
+
+## A analogia: a pulseira e o voucher do festival
+
+No festival, a pulseira de acesso (access token) vale só para o dia e os seguranças a conferem só olhando, sem consultar sistema nenhum. Para o dia seguinte, você troca na bilheteria um **voucher** (refresh token) por uma pulseira nova e um voucher novo; o voucher velho é picotado.
+
+Se alguém aparecer na bilheteria com um voucher **já picotado**, há uma cópia circulando. A bilheteria não sabe quem é o dono verdadeiro, então cancela a cadeia inteira de vouchers daquele ingresso, e o dono legítimo vai ao balcão provar quem é (faz login de novo).
+
+E se a produção precisa barrar alguém **hoje**, com pulseira válida? Ela entrega aos seguranças uma lista de números de pulseira (a denylist), ou muda a cor da pulseira dos convidados daquele grupo (a versão de token). Funciona, mas agora os seguranças precisam consultar a lista em cada entrada: a conferência “só olhando” acabou.
+
+## O diagrama: rotação e reuso
+
+```text
+ cliente legítimo                     servidor                               atacante
+       │ POST /entrar                     │
+       │ ───────────────────────────────▶ │ família F: R1 (não usado)
+       │ ◀─── acesso A1 + refresh R1 ──── │
+       │                                  │
+       │ POST /renovar {R1}               │
+       │ ───────────────────────────────▶ │ R1: usado ✓ → emite R2 na família F
+       │ ◀─── acesso A2 + refresh R2 ──── │
+       │                                  │            (copiou R1 antes da troca)
+       │                                  │ ◀──────────────── POST /renovar {R1}
+       │                                  │ R1 já foi usado: REUSO
+       │                                  │ família F revogada ─────────── 401 ──▶
+       │ POST /renovar {R2}               │
+       │ ───────────────────────────────▶ │ R2 é da família F, revogada
+       │ ◀──────────── 401 ────────────── │ → o legítimo faz login de novo
+```
+
+## Na prática: uma API com refresh, rotação e revogação
+
+`api-refresh.ts` reúne tudo: login, renovação com rotação e detecção de reuso, logout que revoga a família e põe o `jti` na denylist, e “sair de todos” por versão de token. O estado fica em `Map`s, para o exemplo caber numa tela; numa API real, os refresh tokens ficam no banco e a denylist num Redis compartilhado entre as réplicas.
+
+```ts
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { SignJWT, jwtVerify } from "jose";
+import type { JWTPayload } from "jose";
+
+const segredoTexto = process.env.JWT_SEGREDO ?? "";
+if (Buffer.byteLength(segredoTexto) < 32) {
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).");
+  process.exit(1);
+}
+const SEGREDO = new TextEncoder().encode(segredoTexto);
+const EMISSOR = "https://auth.exemplo.com";
+const PUBLICO = "api-pedidos";
+
+// Estado no servidor. Numa API real: banco para os refresh tokens, Redis para a denylist.
+type Refresh = { usuario: string; familia: string; usado: boolean; expiraEm: number };
+const refreshTokens = new Map<string, Refresh>(); // chave: SHA-256 do token, nunca o token
+const familiasRevogadas = new Set<string>();
+const denylist = new Map<string, number>(); // jti → exp (só precisa durar até o token expirar)
+const versaoDoUsuario = new Map<string, number>([["u1", 1]]);
+
+const hash = (token: string) => createHash("sha256").update(token).digest("base64url");
+
+async function emitirPar(usuario: string, familia: string) {
+  const acesso = await new SignJWT({ ver: versaoDoUsuario.get(usuario) })
+    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+    .setSubject(usuario)
+    .setIssuer(EMISSOR)
+    .setAudience(PUBLICO)
+    .setJti(randomUUID())
+    .setIssuedAt()
+    .setExpirationTime("10m") // curto: é o que limita o estrago de um token vazado
+    .sign(SEGREDO);
+  const refresh = randomBytes(32).toString("base64url"); // opaco: não é JWT
+  refreshTokens.set(hash(refresh), { usuario, familia, usado: false, expiraEm: Date.now() + 14 * 24 * 3600 * 1000 });
+  return { acesso, refresh };
+}
+
+// Valida o access token e consulta o estado: denylist (logout) e versão (sair de todos).
+async function autenticar(req: IncomingMessage): Promise<{ payload?: JWTPayload; falha?: string }> {
+  const token = req.headers.authorization?.replace(/^Bearer /i, "") ?? "";
+  try {
+    const { payload } = await jwtVerify(token, SEGREDO, {
+      algorithms: ["HS256"], issuer: EMISSOR, audience: PUBLICO, requiredClaims: ["exp", "sub", "jti"], clockTolerance: 5,
+    });
+    if (denylist.has(payload.jti!)) return { falha: "jti na denylist" };
+    if (payload.ver !== versaoDoUsuario.get(payload.sub!)) return { falha: "versão de token antiga" };
+    return { payload };
+  } catch (erro) {
+    return { falha: (erro as { code?: string }).code ?? "inválido" };
+  }
+}
+
+async function lerJson(req: IncomingMessage): Promise<Record<string, string>> {
+  let corpo = "";
+  for await (const pedaco of req) corpo += pedaco;
+  try { return JSON.parse(corpo); } catch { return {}; }
+}
+
+function json(res: ServerResponse, status: number, corpo: unknown) {
+  const cabecalhos: Record<string, string> = { "Content-Type": "application/json" };
+  if (status === 401) cabecalhos["WWW-Authenticate"] = 'Bearer realm="api", error="invalid_token"';
+  res.writeHead(status, cabecalhos);
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+const servidor = createServer(async (req, res) => {
+  if (req.method === "POST" && req.url === "/entrar") {
+    // (sem conferir senha: a aula de senhas já fez isso; aqui o foco é o ciclo de vida dos tokens)
+    return json(res, 200, await emitirPar("u1", randomUUID()));
+  }
+
+  if (req.method === "POST" && req.url === "/renovar") {
+    const { refresh } = await lerJson(req);
+    const registro = refreshTokens.get(hash(refresh ?? ""));
+    if (!registro || registro.expiraEm < Date.now() || familiasRevogadas.has(registro.familia)) {
+      console.log("renovar: refresh token desconhecido, expirado ou de família revogada");
+      return json(res, 401, { erro: "faça login de novo" });
+    }
+    if (registro.usado) {
+      // Um refresh token já trocado voltou: alguém tem uma cópia. Não dá para saber quem é
+      // o legítimo, então a família inteira cai.
+      familiasRevogadas.add(registro.familia);
+      console.log(`renovar: REUSO detectado, família ${registro.familia.slice(0, 8)} revogada`);
+      return json(res, 401, { erro: "faça login de novo" });
+    }
+    registro.usado = true; // rotação: cada refresh token vale uma única troca
+    return json(res, 200, await emitirPar(registro.usuario, registro.familia));
+  }
+
+  const { payload, falha } = await autenticar(req);
+  if (!payload) {
+    console.log(`${req.url}: 401 (${falha})`);
+    return json(res, 401, { erro: "autenticação necessária" });
+  }
+
+  if (req.method === "GET" && req.url === "/api/perfil") {
+    return json(res, 200, { usuario: payload.sub });
+  }
+
+  if (req.method === "POST" && req.url === "/sair") {
+    const { refresh } = await lerJson(req);
+    const registro = refreshTokens.get(hash(refresh ?? ""));
+    if (registro && registro.usuario === payload.sub) familiasRevogadas.add(registro.familia); // esta sessão não renova mais
+    denylist.set(payload.jti!, payload.exp!); // e este access token para de valer já
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === "POST" && req.url === "/sair-de-todos") {
+    // Sobe a versão: todo access token emitido antes deixa de valer, em qualquer aparelho.
+    versaoDoUsuario.set(payload.sub!, (versaoDoUsuario.get(payload.sub!) ?? 0) + 1);
+    for (const r of refreshTokens.values()) if (r.usuario === payload.sub) familiasRevogadas.add(r.familia);
+    return json(res, 200, { ok: true, versao: versaoDoUsuario.get(payload.sub!) });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+// Limpeza: um jti só precisa ficar na denylist até o exp do token.
+setInterval(() => {
+  const agora = Date.now() / 1000;
+  for (const [jti, exp] of denylist) if (exp < agora) denylist.delete(jti);
+}, 60_000).unref();
+
+servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:3000"));
+```
+
+Os pontos que importam:
+
+- `refreshTokens` é indexado pelo **hash** do token. O valor que o cliente tem não aparece em lugar nenhum do servidor.
+- O access token leva `jti` (para a denylist) e `ver` (a versão do usuário), e o `requiredClaims` exige o `jti`.
+- No reuso, a família vai para `familiasRevogadas`, e todo refresh token dela passa a ser recusado, inclusive o mais novo.
+- A denylist guarda o `exp` de cada `jti`, e a limpeza tira o que já expirou: ela nunca cresce além dos tokens revogados ainda vivos.
+
+Rode com `JWT_SEGREDO` definido: `node api-refresh.ts`.
+
+### 1. Rotação e reuso
+
+`rotacao.sh` (com `bash`, pelo recorte `${R1:0:12}`) faz o login, renova uma vez e depois reapresenta o refresh token já usado, como faria quem o copiou:
+
+```bash
+renovar() { curl -s -H 'Content-Type: application/json' -d "{\"refresh\":\"$1\"}" http://127.0.0.1:3000/renovar; }
+
+PAR1=$(curl -s -X POST http://127.0.0.1:3000/entrar)
+R1=$(echo "$PAR1" | node -pe 'JSON.parse(require("fs").readFileSync(0)).refresh')
+echo "R1 = ${R1:0:12}..."
+
+PAR2=$(renovar "$R1")
+R2=$(echo "$PAR2" | node -pe 'JSON.parse(require("fs").readFileSync(0)).refresh')
+echo "1ª troca de R1: novo par, R2 = ${R2:0:12}..."
+
+echo "2ª troca de R1 (a cópia roubada): $(renovar "$R1")"
+echo "troca de R2 (o cliente legítimo): $(renovar "$R2")"
+```
+
+```bash
+bash rotacao.sh
+```
+
+```text
+R1 = 1adAukrET9lp...
+1ª troca de R1: novo par, R2 = w467Lazl5H6d...
+2ª troca de R1 (a cópia roubada): {"erro":"faça login de novo"}
+troca de R2 (o cliente legítimo): {"erro":"faça login de novo"}
+```
+
+O log do servidor:
+
+```text
+API em http://127.0.0.1:3000
+renovar: REUSO detectado, família fa202686 revogada
+renovar: refresh token desconhecido, expirado ou de família revogada
+```
+
+A segunda troca de `R1` foi detectada como reuso e derrubou a família. O `R2`, que era o mais novo e estava com o cliente legítimo, também foi recusado. Parece injusto, mas é o desenho: se a ordem tivesse sido a contrária (o atacante renovando primeiro), o `R2` estaria com ele. Recusar os dois é o único jeito de garantir que o atacante saia.
+
+### 2. Logout e “sair de todos os aparelhos”
+
+`sair.sh`:
+
+```bash
+pegar() { node -pe "JSON.parse(require('fs').readFileSync(0)).$1"; }
+perfil() { curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $1" http://127.0.0.1:3000/api/perfil; }
+
+PAR=$(curl -s -X POST http://127.0.0.1:3000/entrar)
+A=$(echo "$PAR" | pegar acesso); R=$(echo "$PAR" | pegar refresh)
+echo "perfil antes do logout: $(perfil "$A")"
+curl -s -H "Authorization: Bearer $A" -H 'Content-Type: application/json' -d "{\"refresh\":\"$R\"}" http://127.0.0.1:3000/sair
+echo "perfil depois do logout: $(perfil "$A")"
+echo "renovar depois do logout: $(curl -s -H 'Content-Type: application/json' -d "{\"refresh\":\"$R\"}" http://127.0.0.1:3000/renovar)"
+
+echo "--- dois aparelhos"
+CEL=$(curl -s -X POST http://127.0.0.1:3000/entrar | pegar acesso)
+NOTE=$(curl -s -X POST http://127.0.0.1:3000/entrar | pegar acesso)
+curl -s -X POST -H "Authorization: Bearer $NOTE" http://127.0.0.1:3000/sair-de-todos
+echo "perfil no celular: $(perfil "$CEL")"
+echo "perfil no notebook: $(perfil "$NOTE")"
+```
+
+```bash
+sh sair.sh
+```
+
+```text
+perfil antes do logout: 200
+{"ok":true}
+perfil depois do logout: 401
+renovar depois do logout: {"erro":"faça login de novo"}
+--- dois aparelhos
+{"ok":true,"versao":2}
+perfil no celular: 401
+perfil no notebook: 401
+```
+
+```text
+API em http://127.0.0.1:3000
+/api/perfil: 401 (jti na denylist)
+renovar: refresh token desconhecido, expirado ou de família revogada
+/api/perfil: 401 (versão de token antiga)
+/api/perfil: 401 (versão de token antiga)
+```
+
+O access token do logout tinha ainda quase 10 minutos de validade e foi recusado na hora, pela denylist. O refresh token da mesma sessão também não renova mais. No segundo bloco, o “sair de todos” chamado do notebook incrementou a versão do usuário para 2, e os access tokens dos dois aparelhos, emitidos com `ver: 1`, caíram juntos, sem que a API precisasse saber quais tokens existiam.
+
+<Evolucao
+  de="autenticacao/basico/jwt-por-dentro"
+  antes="um JWT de 15 minutos que vale até o exp, sem volta"
+  agora="access token curto, refresh token rotacionado com detecção de reuso, logout e revogação por jti ou por versão"
+>
+O token do básico só morria sozinho. Agora a validade curta limita o estrago de um vazamento, o refresh token mantém o usuário logado sem esticar essa validade, um refresh token copiado derruba a própria família, e a API corta um acesso na hora quando precisa, ao custo de uma consulta por requisição.
+</Evolucao>
+
+## Resumo
+
+- A validade do access token é a janela de estrago de um vazamento: **minutos**, não horas.
+- O **refresh token** mantém o login longo: opaco, guardado como hash no servidor, usado só na renovação. No navegador, em cookie `HttpOnly`, `Secure`, `SameSite=Strict`, restrito à rota de renovação.
+- **Rotação** (RFC 9700): cada refresh token vale uma troca. Um já usado que volta indica cópia, e a **família inteira** é revogada.
+- **Logout** revoga a família do refresh token. O access token vive até o `exp`, a menos que entre na denylist.
+- **Revogar JWT dá**, com estado: **denylist por `jti`** (um token, até o `exp`) ou **versão por usuário** (todos os tokens dele). O custo é uma consulta por requisição: o token deixa de ser *stateless*.
+
+## Retrospectiva do nível médio
+
+**O que você domina agora:**
+
+- Escrever e defender, linha a linha, o middleware que valida um JWT: algoritmo fixo, assinatura, `exp`/`nbf` com folga de segundos, `iss`, `aud` e claims obrigatórias, com o `401` e o `403` certos e o motivo da recusa no log.
+- Escolher entre HS256 e RS256/ES256 pelo critério certo (quem precisa validar), dimensionar o segredo, explicar `kid` e JWKS, e rotacionar uma chave sem derrubar ninguém, sabendo o cache de quem valida.
+- Decidir onde guardar o token no navegador com a tabela de XSS e CSRF na cabeça, defender uma sessão em cookie contra CSRF e propor um BFF quando o caso pede.
+- Desenhar o ciclo de vida da sessão com access token curto e refresh token rotacionado, e responder “dá para revogar um JWT?” com as opções e o custo de cada uma.
+
+**O que o nível avançado vai melhorar:**
+
+- Hoje você fixa o algoritmo porque a regra manda. No avançado, você **executa** os ataques que essa regra fecha: `alg: none`, confusão HS/RS, segredo quebrado por força bruta, `kid` injetado, e separa o que a `jose` já bloqueia do que depende de você.
+- Hoje o `papel` vem no token e a rota confere. No avançado, você vê quando essa informação fica **desatualizada**, e o IDOR: o usuário autenticado e autorizado que acessa o recurso de outro.
+- Hoje o login é da própria API. No avançado, você entende **OAuth 2 e OpenID Connect** o suficiente para explicar a diferença e saber quando trocar por um provedor de identidade.
+- E fecha com um **método de diagnóstico** para problemas de autenticação, que é o que o laboratório vai cobrar.
+
+<NaReuniao
+  frases={[
+    "JWT dá para revogar, sim, mas não sem estado: ou uma denylist por jti, consultada a cada requisição, ou uma versão de token por usuário. O preço é a API voltar a consultar algo em toda chamada.",
+    "O problema do incidente não é o JWT, é a validade de 24 horas. Com access token de minutos e refresh token, o desligamento revoga o refresh e o acesso morre sozinho logo depois.",
+    "Com rotação, cada refresh token vale uma troca. Se um já usado aparecer de novo, a família inteira cai, porque não dá para saber quem é o dono legítimo.",
+  ]}
+  mitos={[
+    { mito: "JWT não pode ser revogado.", verdade: "Pode, com estado: denylist por jti ou versão de token por usuário. O custo é perder o stateless, porque a API passa a consultar essa informação em cada requisição." },
+    { mito: "Logout com JWT é só apagar o token no front.", verdade: "Uma cópia do refresh token continua renovando até ser revogada no servidor, e o access token vale até o exp, a menos que entre numa denylist." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/medio/expiracao-refresh-logout"
+  perguntas={[
+    {
+      enunciado: "Com rotação de refresh token, o servidor recebe um refresh token que já foi trocado antes. Por que ele revoga a família inteira, e não só recusa aquela requisição?",
+      alternativas: [
+        { texto: "Porque a RFC exige derrubar todos os logins do usuário em todos os aparelhos, não só os daquela família.", explicacao: "A revogação é da família daquele login, não de todas as sessões do usuário. Os outros aparelhos continuam." },
+        { texto: "Porque o token reapresentado já expirou e leva os descendentes junto.", explicacao: "Expiração não tem relação com o reuso. Um refresh token usado e reapresentado dentro da validade é exatamente o caso de cópia." },
+        { texto: "Porque não dá para saber quem tem a cópia: o atacante pode ter o refresh token mais novo.", correta: true, explicacao: "Se o atacante renovou primeiro, o token novo está com ele, e recusar só o reapresentado o deixaria dentro. Revogar a família tira os dois." },
+      ],
+    },
+    {
+      enunciado: "O logout revoga a família do refresh token no servidor. O access token emitido 2 minutos antes, com validade de 10 minutos, ainda funciona?",
+      alternativas: [
+        { texto: "Não: revogar o refresh token invalida na hora os access tokens emitidos a partir dele.", explicacao: "O access token se valida sozinho, pela assinatura e pelo exp. A API não consulta o refresh token ao validá-lo." },
+        { texto: "Não, porque o navegador apaga o access token junto com o cookie do refresh token.", explicacao: "Apagar no navegador não afeta uma cópia. Quem copiou o access token continua usando." },
+        { texto: "Sim, até o refresh token expirar, porque os dois compartilham a mesma validade.", explicacao: "Cada token tem o seu exp. O access token é curto justamente para não depender da validade do refresh." },
+        { texto: "Sim, por cerca de 8 minutos, até o exp, a menos que o jti dele vá para uma denylist.", correta: true, explicacao: "Sem estado, o access token vale até o exp. Se essa janela não é aceitável, o logout põe o jti numa denylist que a API consulta." },
+      ],
+    },
+    {
+      enunciado: "A senha de uma conta foi trocada por suspeita de invasão, e todos os aparelhos precisam ser deslogados agora. Qual mecanismo resolve com menos estado?",
+      alternativas: [
+        { texto: "Incrementar a versão de token do usuário, que os tokens levam numa claim e a API confere.", correta: true, explicacao: "Um único número por usuário invalida todos os tokens emitidos antes, em qualquer aparelho. O custo é consultar a versão a cada requisição." },
+        { texto: "Pôr na denylist o jti de cada access token emitido para o usuário.", explicacao: "Funciona, mas exige saber todos os jti emitidos e guardar um a um. A versão por usuário resolve com um número só." },
+        { texto: "Trocar a chave de assinatura da API.", explicacao: "Desloga todos os usuários do sistema, não só aquele. É a medida para chave vazada." },
+      ],
+    },
+    {
+      enunciado: "Por que o servidor guarda o hash do refresh token, e não o próprio token?",
+      alternativas: [
+        { texto: "Para um vazamento do banco não entregar tokens que renovam sessões.", correta: true, explicacao: "Com o hash, o servidor reconhece o token que chega, mas quem roubar o banco não tem o valor para apresentar. Como o token tem 256 bits aleatórios, um SHA-256 basta." },
+        { texto: "Porque o hash é menor que o token e economiza espaço no banco de dados.", explicacao: "Um SHA-256 em base64url tem 43 caracteres, o mesmo tamanho do token de 32 bytes. O motivo é segurança." },
+        { texto: "Para poder aplicar um hash lento, como o scrypt da aula de senhas, e atrasar a força bruta.", explicacao: "Hash lento compensa a baixa entropia de senhas. O refresh token já tem 256 bits aleatórios: não há o que adivinhar." },
+      ],
+    },
+  ]}
+/>

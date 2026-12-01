@@ -1,0 +1,9 @@
+# Correção de referência da etapa 3 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# As duas réplicas passam a assinar e validar com o mesmo segredo forte (64 caracteres aleatórios).
+services:
+  api-1:
+    environment:
+      JWT_SEGREDO: "kQ3v8Zr1mYb7TnX5cL0pWd9sHfJ2uAeG6iOyRtNz4Vx1BqMhC8wSlDaPjKgEoU7F"
+  api-2:
+    environment:
+      JWT_SEGREDO: "kQ3v8Zr1mYb7TnX5cL0pWd9sHfJ2uAeG6iOyRtNz4Vx1BqMhC8wSlDaPjKgEoU7F"

@@ -1,0 +1,399 @@
+---
+titulo: "Onde guardar o token no navegador"
+resumo: "Memória × localStorage × cookie HttpOnly, comparados pelo risco de XSS, pelo risco de CSRF e pelo que o front precisa fazer; as defesas de CSRF (SameSite, Origin, token anti-CSRF), o BFF, e por que “cookie é o indicado” é meia verdade. Com o ataque executado num Chrome de verdade."
+duracao: "55 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “o certo é cookie”
+
+O front recebe o JWT no login e precisa guardá-lo em algum lugar. A pessoa do front propõe o `localStorage`, “como todo tutorial faz”. Alguém de segurança corta: “token em `localStorage` é errado; o indicado é cookie `HttpOnly`”. A pessoa do front pergunta por quê, e o que muda no código dela. A resposta é “é a boa prática”, e a discussão para aí, sem ninguém convencido.
+
+As duas posições têm uma parte certa, e nenhuma é completa. Escolher onde guardar o token é escolher **contra qual ataque** você se protege melhor e **quanto trabalho** aceita para fechar o outro. Esta aula dá os nomes e os números para essa conversa.
+
+## O conceito: dois ataques, três lugares
+
+### Os dois ataques
+
+**XSS** (*cross-site scripting*): um script do atacante roda **dentro da sua página**, na sua origem. Pode vir de um campo exibido sem escapar, de uma dependência comprometida, de um script de terceiros. Esse script faz tudo o que o seu JavaScript faz: lê o que a página lê, chama a API como a página chama.
+
+**CSRF** (*cross-site request forgery*), que você viu na aula de [cookies](../../basico/cookies-sessao/): **outro site** faz o navegador da vítima enviar uma requisição para a sua API. Ele não lê nada; depende de o navegador anexar a credencial **sozinho**.
+
+A pergunta para cada lugar onde se guarda o token é: o XSS consegue **levar** o token embora? O XSS consegue **usar** o token? O CSRF consegue fazer o navegador **enviá-lo**?
+
+### Os três lugares
+
+**1. Em memória** (uma variável do JavaScript, de preferência fora do alcance global, ou dentro de um *web worker*). O token some ao recarregar a página, então o front precisa de um jeito de obter outro sem pedir a senha de novo, em geral com um refresh token num cookie `HttpOnly`, assunto da próxima aula. Um XSS que rode **depois** do login tem mais trabalho para achar o token, mas, rodando na página, consegue interceptar o `fetch` e usar ou capturar o token na próxima chamada. O CSRF não funciona: o token vai num header que o front escreve, e outro site não tem como escrevê-lo.
+
+**2. Em `localStorage` (ou `sessionStorage`)**. Sobrevive ao recarregamento (o `sessionStorage`, só enquanto a aba existe). Só que **qualquer script da mesma origem lê**, e o cheat sheet de HTML5 do OWASP recomenda não guardar ali identificadores de sessão justamente por isso. Num XSS, o token é copiado e enviado ao atacante, que o usa **de onde quiser, até o `exp`**, mesmo depois de a vítima fechar a aba. O CSRF também não funciona aqui, pelo mesmo motivo do header.
+
+**3. Em cookie `HttpOnly`** (com `Secure` e `SameSite`). O JavaScript não lê o cookie, então o XSS **não leva** o token embora. Mas o navegador anexa o cookie a toda requisição da página para a API, então o XSS **usa** a credencial enquanto o script estiver rodando. E, por ser enviado sozinho, o cookie traz o **CSRF** de volta, e com ele a obrigação de defendê-lo.
+
+| | Em memória | `localStorage` | Cookie `HttpOnly` |
+|---|---|---|---|
+| **XSS: levar o token embora** | Difícil, mas possível interceptando o `fetch` | **Trivial**: `localStorage.getItem` | Não: o JavaScript não lê |
+| **XSS: usar a credencial na página** | Sim | Sim | Sim |
+| **Depois que a aba fecha** | Nada fica no navegador; um token capturado vale até o `exp` | O token roubado vale até o `exp`, em qualquer lugar | O atacante não tem o que usar |
+| **CSRF** | Não sofre: header escrito pelo front | Não sofre: header escrito pelo front | **Sofre**: precisa de `SameSite` + token anti-CSRF ou conferência do `Origin` |
+| **O que o front precisa fazer** | Pôr o `Authorization` em toda chamada; renovar o token a cada recarga | Pôr o `Authorization` em toda chamada | Mandar o header anti-CSRF; `credentials: "include"` se a API estiver em outra origem |
+| **O que a API precisa fazer** | Aceitar `Bearer` | Aceitar `Bearer` | Ler o cookie, defender CSRF, e, em outra origem, CORS com credenciais |
+
+### Por que “cookie é o indicado” é meia verdade
+
+A parte verdadeira: com `HttpOnly`, um XSS deixa de ser “o token foi roubado e vale por horas, de qualquer lugar” e passa a ser “o atacante age **enquanto** o script roda **na página da vítima**”. É uma redução real de estrago, e é por isso que o cheat sheet de HTML5 do OWASP aponta o cookie `HttpOnly` como a mitigação para identificadores de sessão.
+
+A parte que falta:
+
+- **`HttpOnly` não impede o uso via XSS.** O script do atacante chama a API e o navegador põe o cookie. O exemplo abaixo mostra isso num Chrome.
+- **O cookie reabre o CSRF**, que o header `Authorization` não tinha. Sem defesa, você trocou um risco por outro.
+- **Nenhum lugar resiste a XSS.** O OWASP lembra que um XSS derruba **todas** as defesas de CSRF, porque o script roda na sua origem e lê o que a página lê. A defesa primária contra XSS é não ter XSS: escapar a saída, uma *Content Security Policy*, cuidado com dependências.
+
+A frase defensável é: “cookie `HttpOnly`, com `Secure`, `SameSite` e uma defesa de CSRF, limita o estrago de um XSS; mas o que nos protege de XSS é não ter XSS”.
+
+### As defesas de CSRF
+
+Pelo cheat sheet de CSRF do OWASP, as defesas principais são:
+
+- **Token anti-CSRF** (*synchronizer token*): um valor aleatório por sessão, que a página legítima recebe e manda num header (`X-CSRF-Token`) ou campo do formulário em toda requisição que altera dados. O site do atacante não tem como saber esse valor. Sem estado no servidor, a variante é o *double-submit* assinado: o token é um HMAC ligado à sessão.
+- **Conferir o `Origin`** (ou, na falta dele, o `Referer`) nas requisições que alteram dados: tem de ser uma origem sua.
+- **Header próprio + CORS**: uma requisição de outra origem com um header que não é “simples” exige *preflight*, e o *preflight* só passa se a sua API permitir aquela origem. É a mesma regra que você viu na aula de [CORS](../../../redes/medio/cors/) do curso de Redes.
+
+O **`SameSite`** é, para o OWASP, uma camada **adicional** (*defense in depth*), não a defesa principal. Dois motivos concretos: o padrão `Lax` quando o atributo falta vale só no Chromium (Chrome, Edge), não no Firefox nem no Safari; e **site não é origem**: `blog.exemplo.com` e `app.exemplo.com` são o mesmo site, então um subdomínio comprometido passa pelo `SameSite`.
+
+O CORS sozinho **não** é defesa de CSRF: ele impede outro site de **ler** a resposta, mas um formulário simples é enviado sem *preflight*, e o efeito acontece no servidor.
+
+### BFF: tirar o token do navegador
+
+O **BFF** (*backend for frontend*) é a opção que a RFC 10017 (*OAuth 2.0 for Browser-Based Applications*, publicada em agosto de 2026 como boa prática atual) recomenda para aplicações sensíveis. O front ganha um backend próprio, na mesma origem, que guarda os tokens **no servidor**. O navegador recebe só um cookie de sessão `HttpOnly` com esse backend, que repassa as chamadas para a API com o `Authorization: Bearer`.
+
+- Ganho: **não há token no navegador** para nenhum XSS levar embora.
+- Custo: um componente a mais no caminho, e uma sessão com cookie, que volta a exigir defesa de CSRF (a RFC diz que o BFF **deve** ter uma).
+- Limite: a própria RFC reconhece que um XSS ainda faz requisições **pelo** BFF, a partir do navegador da vítima, enquanto roda. O BFF reduz o estrago, não elimina o XSS.
+
+No seu cenário, com a API emitindo o próprio JWT, o BFF pode ser simplesmente o servidor do front (o do Next.js, por exemplo) guardando o JWT na sessão dele. E muitas vezes a decisão mais simples é outra: para clientes de navegador, **sessão com cookie** direto na API (o básico 03), e JWT para chamadas entre serviços.
+
+## A analogia: o crachá do escritório
+
+Guardar o token em `localStorage` é deixar o crachá pendurado no mural da sala: qualquer visitante que entrou (o script do XSS) tira uma fotocópia e entra no prédio quantas vezes quiser, até o crachá vencer, mesmo depois de você ir embora.
+
+Cookie `HttpOnly` é o crachá preso no pulso, que a catraca lê sozinha. Ninguém tira cópia. Mas o intruso que está dentro da sala com você pode te empurrar até a catraca (o XSS usando a sessão); e alguém lá fora pode te ligar dizendo “passe na catraca do 5º andar” (o CSRF), e o crachá vai junto. Por isso a catraca também pede um código que só quem está no seu andar sabe (o token anti-CSRF) e confere de onde você veio (o `Origin`).
+
+O BFF é deixar o crachá com a recepção: você recebe uma pulseira que só vale para pedir coisas à recepcionista, e ela vai até as salas com o crachá de verdade.
+
+## O diagrama: o que cada ataque alcança
+
+```text
+                       XSS (script na sua página)              CSRF (página de outro site)
+                       ──────────────────────────              ───────────────────────────
+ em memória            usa; captura interceptando o fetch      não: o header é escrito pelo front
+ localStorage          LÊ e leva embora; usa                   não: o header é escrito pelo front
+ cookie HttpOnly       não lê; USA enquanto roda               SIM, se não houver defesa:
+                                                                 SameSite (camada extra)
+                                                                 + Origin conferido
+                                                                 + token anti-CSRF
+ BFF (cookie com       não lê token nenhum; usa o BFF          o BFF precisa de defesa de CSRF
+ o backend do front)   enquanto roda
+```
+
+## Na prática: o ataque num navegador de verdade
+
+O exemplo junta, numa só API, as duas formas de guardar a credencial: o login responde com um token de acesso (que a página guarda no `localStorage`) e com um cookie de sessão `HttpOnly`. A página tem uma falha de XSS de propósito: ela escreve o parâmetro `nome` da URL no HTML sem escapar. E as rotas que alteram dados têm as duas defesas de CSRF: `Origin` e token anti-CSRF.
+
+`api-navegador.ts`:
+
+```ts
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+
+// Sessão no servidor, como na aula de cookies, agora com um token anti-CSRF por sessão.
+type Sessao = { usuario: string; csrf: string };
+const sessoes = new Map<string, Sessao>();
+const ORIGENS_PERMITIDAS = new Set(["http://127.0.0.1:3000"]);
+const SAMESITE = process.env.SAMESITE ?? "Lax";
+
+function lerCookie(req: IncomingMessage, nome: string): string | undefined {
+  for (const par of (req.headers.cookie ?? "").split(";")) {
+    const [n, ...v] = par.trim().split("=");
+    if (n === nome) return v.join("=");
+  }
+}
+
+function json(res: ServerResponse, status: number, corpo: unknown, cabecalhos: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...cabecalhos });
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+function iguais(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+// A página da aplicação. O "nome" vai para o HTML SEM escapar: é a falha de XSS do exemplo.
+function pagina(nome: string): string {
+  return `<!doctype html><meta charset="utf-8"><title>app</title>
+<pre id="saida"></pre>
+<script>
+  const escrever = (linha) => (document.getElementById("saida").textContent += linha + "\\n");
+  // O front legítimo: faz login e guarda o token de acesso no localStorage.
+  fetch("/entrar", { method: "POST" })
+    .then((r) => r.json())
+    .then(async (dados) => {
+      localStorage.setItem("token", dados.tokenDeAcesso);
+      escrever("app: login feito, token guardado no localStorage");
+      // O token anti-CSRF fica em memória e vai num header em toda requisição que altera dados.
+      const r = await fetch("/api/transferencias", { method: "POST", headers: { "X-CSRF-Token": dados.csrf } });
+      escrever("app: POST /api/transferencias " + r.status);
+    });
+</script>
+<p>Olá, ${nome}</p>`;
+}
+
+const servidor = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1:3000");
+
+  if (req.method === "GET" && url.pathname === "/") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(pagina(url.searchParams.get("nome") ?? "visitante"));
+  }
+
+  if (req.method === "POST" && url.pathname === "/entrar") {
+    // (sem conferir senha: o foco aqui é onde a credencial fica depois do login)
+    const id = randomBytes(32).toString("base64url");
+    const csrf = randomBytes(32).toString("base64url");
+    sessoes.set(id, { usuario: "ana", csrf });
+    return json(res, 200, { csrf, tokenDeAcesso: `tok-${randomBytes(8).toString("hex")}` }, {
+      "Set-Cookie": `sessao=${id}; Path=/; HttpOnly; Secure; SameSite=${SAMESITE}; Max-Age=3600`,
+    });
+  }
+
+  const id = lerCookie(req, "sessao");
+  const sessao = id ? sessoes.get(id) : undefined;
+  const origem = req.headers.origin ?? "(sem Origin)";
+  console.log(`${req.method} ${url.pathname} cookie=${sessao ? "sim" : "não"} origin=${origem}`);
+
+  if (!sessao) {
+    return json(res, 401, { erro: "sessão ausente" }, { "WWW-Authenticate": 'Session realm="api"' });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/perfil") {
+    return json(res, 200, { usuario: sessao.usuario });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/transferencias") {
+    // Defesa 1: se veio Origin, ela tem de ser a nossa.
+    if (req.headers.origin && !ORIGENS_PERMITIDAS.has(req.headers.origin)) {
+      return json(res, 403, { erro: "origem não permitida" });
+    }
+    // Defesa 2: o token anti-CSRF da sessão, num header que outro site não consegue pôr.
+    const enviado = String(req.headers["x-csrf-token"] ?? "");
+    if (!iguais(enviado, sessao.csrf)) {
+      return json(res, 403, { erro: "token anti-CSRF ausente ou inválido" });
+    }
+    return json(res, 201, { ok: true, usuario: sessao.usuario });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log(`API em http://127.0.0.1:3000 (SameSite=${SAMESITE})`));
+```
+
+Alguns pontos do código:
+
+- O `Origin` ausente é aceito, porque clientes fora do navegador (como o `curl`) não o mandam; o token anti-CSRF continua obrigatório para todos. Navegadores mandam `Origin` em todo `POST` de outra origem.
+- A comparação do token usa `timingSafeEqual`, como a do hash de senha no básico.
+- O `Secure` funciona em `http://127.0.0.1` porque o Chrome (desde a versão 89) e o Firefox (desde a 75) tratam o loopback como contexto seguro; o Safari, que historicamente recusa cookie `Secure` fora de HTTPS, pode exigir HTTPS para este exemplo.
+
+Rode `node api-navegador.ts`. Os testes abaixo foram feitos no **Chrome 158** (sem interface, controlado pelo protocolo do DevTools, com um perfil novo a cada teste). Num Chrome comum o resultado aparece na página.
+
+### 1. O XSS lê o `localStorage` e usa o cookie
+
+O “ataque” é o conteúdo de `ataque.html`, que vai no parâmetro `nome`:
+
+```html
+<script>
+  setTimeout(async () => {
+    escrever("atacante, localStorage: " + localStorage.getItem("token"));
+    escrever("atacante, document.cookie: [" + document.cookie + "]");
+    const resposta = await fetch("/api/perfil");
+    escrever("atacante, fetch /api/perfil: " + resposta.status + " " + (await resposta.text()).trim());
+  }, 1000);
+</script>
+```
+
+Para montar a URL:
+
+```bash
+node -e 'console.log("http://127.0.0.1:3000/?nome=" + encodeURIComponent(require("fs").readFileSync("ataque.html", "utf8")))'
+```
+
+Abrindo essa URL, a página mostra:
+
+```text
+app: login feito, token guardado no localStorage
+app: POST /api/transferencias 201
+atacante, localStorage: tok-04aa76a0554c1b3f
+atacante, document.cookie: []
+atacante, fetch /api/perfil: 200 {"usuario":"ana"}
+```
+
+E o log da API (sem as linhas do `favicon.ico`, aqui e nos próximos):
+
+```text
+API em http://127.0.0.1:3000 (SameSite=Lax)
+POST /api/transferencias cookie=sim origin=http://127.0.0.1:3000
+GET /api/perfil cookie=sim origin=(sem Origin)
+```
+
+As três linhas do atacante são a tabela do conceito, ao vivo:
+
+- O token do `localStorage` foi lido inteiro. Com um `fetch` para um servidor dele, estaria fora da página, valendo até o `exp`.
+- O `document.cookie` veio **vazio**: o `HttpOnly` cumpriu o que promete, e o id da sessão não pode ser levado.
+- O `fetch("/api/perfil")` do atacante respondeu `200` como `ana`: o navegador pôs o cookie, e o log mostra `cookie=sim`. É o “`HttpOnly` não impede o uso via XSS”.
+
+Repare também na primeira linha do log: o Chrome mandou `Origin` num `POST` da própria origem. Num `GET` da mesma origem, não mandou.
+
+### 2. O CSRF, com `SameSite=Lax` e com `SameSite=None`
+
+O site do atacante, `atacante.ts`, fica em `http://localhost:4000`. Para o navegador, `localhost` e `127.0.0.1` são **sites diferentes**, então é um ataque entre sites de verdade:
+
+```ts
+import { createServer } from "node:http";
+
+// O site do atacante, em OUTRO site (localhost × 127.0.0.1). A página envia um formulário
+// para a API assim que abre: a vítima só precisa visitar o link.
+const PAGINA = `<!doctype html><meta charset="utf-8"><title>promoção</title>
+<form id="f" method="POST" action="http://127.0.0.1:3000/api/transferencias">
+  <input type="hidden" name="valor" value="5000">
+</form>
+<script>document.getElementById("f").submit();</script>`;
+
+createServer((_req, res) => {
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+  res.end(PAGINA);
+}).listen(4000, "127.0.0.1", () => console.log("atacante em http://localhost:4000"));
+```
+
+Com `node atacante.ts` rodando também, no mesmo navegador: abra `http://127.0.0.1:3000/?nome=ana` (a vítima faz login) e depois `http://localhost:4000/` (a vítima visita o link do atacante). Primeiro com a API como está, `SameSite=Lax`. A página final mostra:
+
+```text
+{"erro":"sessão ausente"}
+```
+
+```text
+API em http://127.0.0.1:3000 (SameSite=Lax)
+POST /api/transferencias cookie=sim origin=http://127.0.0.1:3000
+POST /api/transferencias cookie=não origin=http://localhost:4000
+```
+
+O `POST` do atacante chegou, mas **sem o cookie**: um `POST` vindo de outro site não leva cookie `Lax`. Agora reinicie a API com `SAMESITE=None node api-navegador.ts` e repita os dois passos:
+
+```text
+{"erro":"origem não permitida"}
+```
+
+```text
+API em http://127.0.0.1:3000 (SameSite=None)
+POST /api/transferencias cookie=sim origin=http://localhost:4000
+```
+
+(A linha do `POST` legítimo, igual à de cima, foi omitida.) Com `None`, o cookie **foi junto**: para a API, aquela requisição estava autenticada como `ana`. Quem barrou foi a conferência do `Origin`. E, se ela não existisse, o token anti-CSRF barraria, porque o formulário do atacante não tem como saber o valor. É por isso que o `SameSite` é a camada extra, e não a única.
+
+### 3. As defesas de CSRF, pelo `curl`
+
+Sem navegador, o `curl` permite mandar cada combinação:
+
+```bash
+CSRF=$(curl -s -c jar.txt -X POST http://127.0.0.1:3000/entrar | node -pe 'JSON.parse(require("fs").readFileSync(0)).csrf')
+curl -s -b jar.txt -X POST http://127.0.0.1:3000/api/transferencias
+curl -s -b jar.txt -X POST -H "X-CSRF-Token: $CSRF" -H "Origin: http://localhost:4000" http://127.0.0.1:3000/api/transferencias
+curl -s -b jar.txt -X POST -H "X-CSRF-Token: $CSRF" -H "Origin: http://127.0.0.1:3000" http://127.0.0.1:3000/api/transferencias
+```
+
+```text
+{"erro":"token anti-CSRF ausente ou inválido"}
+{"erro":"origem não permitida"}
+{"ok":true,"usuario":"ana"}
+```
+
+Cookie certo sem o token: `403`. Token certo com origem errada: `403`. Só as duas coisas juntas passam.
+
+<Evolucao
+  de="autenticacao/basico/cookies-sessao"
+  antes="sessão em cookie protegida de CSRF só pelo SameSite=Lax"
+  agora="SameSite + Origin conferido + token anti-CSRF por sessão"
+>
+No básico, a sessão dependia do `SameSite` para não sofrer CSRF, e ele só vale de padrão no Chromium e não separa subdomínios do mesmo site. Agora a API confere a origem e exige um valor que nenhum outro site conhece: o teste com `SameSite=None` mostra o ataque barrado mesmo com o cookie indo junto.
+</Evolucao>
+
+<Callout tipo="dica">
+Para ver a mesma coisa no seu navegador, abra o DevTools: a aba **Application → Local Storage** mostra o token em texto claro; **Application → Cookies** mostra o `sessao` com a coluna `HttpOnly` marcada; e, na aba **Network**, o `POST` do atacante mostra se o cookie foi enviado e qual era o `Origin`.
+</Callout>
+
+## Resumo
+
+- Os dois ataques: **XSS** roda script na sua página; **CSRF** faz outro site disparar requisições com a credencial que o navegador manda sozinho.
+- **`localStorage`**: qualquer script da origem lê; num XSS, o token vai embora e vale até o `exp`. Não sofre CSRF.
+- **Memória**: some na recarga; mais difícil de roubar, ainda usável por XSS. Não sofre CSRF.
+- **Cookie `HttpOnly`**: o XSS não lê, mas **usa** enquanto roda. Sofre CSRF e exige defesa: token anti-CSRF e `Origin`, com `SameSite` como camada extra.
+- “Cookie é o indicado” é meia verdade: limita o estrago do XSS, ao custo de defender CSRF. Nenhuma opção resiste a XSS; a defesa contra XSS é não ter XSS.
+- **BFF** (RFC 10017): os tokens ficam no backend do front, e o navegador só tem um cookie de sessão com ele, também defendido contra CSRF.
+
+<NaReuniao
+  frases={[
+    "Cookie HttpOnly impede que um XSS leve o token embora, mas não impede que ele use a sessão enquanto roda. E o cookie traz o CSRF, então precisamos de token anti-CSRF e conferência do Origin.",
+    "Se o token ficar no localStorage, um XSS copia e usa de qualquer lugar até o exp. Se for em cookie, o estrago fica restrito à página aberta. Nenhuma das duas substitui corrigir o XSS.",
+    "SameSite ajuda, mas é camada extra: o padrão Lax só vale no Chromium, e um subdomínio nosso é o mesmo site.",
+    "Se quisermos tirar o token do navegador de vez, o caminho é um BFF: o backend do front guarda o token e o navegador fica só com um cookie de sessão.",
+  ]}
+  mitos={[
+    { mito: "Cookie é a forma indicada de guardar o token.", verdade: "Meia verdade: HttpOnly evita o roubo do token por XSS, mas abre CSRF e não impede o uso da sessão via XSS. Cookie com defesa de CSRF, ou um BFF, é uma troca consciente, não uma regra." },
+    { mito: "Com o token em cookie HttpOnly, XSS deixa de ser problema.", verdade: "O script injetado chama a API e o navegador anexa o cookie. O HttpOnly só impede que o valor seja lido." },
+    { mito: "CORS protege contra CSRF.", verdade: "CORS só impede outro site de ler a resposta. Um formulário simples chega sem preflight e tem efeito no servidor." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/medio/onde-guardar-token"
+  perguntas={[
+    {
+      enunciado: "Uma página tem uma falha de XSS. Compare o que o atacante consegue com o token em localStorage e com o token num cookie HttpOnly.",
+      alternativas: [
+        { texto: "Com localStorage, copia o token e o usa de qualquer lugar; com o cookie, só age pela página aberta.", correta: true, explicacao: "O localStorage é legível por qualquer script da origem. O cookie HttpOnly não é legível, mas é anexado aos fetch da página, então o atacante usa a sessão enquanto o script roda." },
+        { texto: "Nos dois casos ele lê o token: o HttpOnly só impede o envio do cookie em requisições feitas por script.", explicacao: "É o contrário: o HttpOnly impede a leitura, e o cookie continua indo nas requisições." },
+        { texto: "Com o cookie HttpOnly ele não consegue nada: o navegador bloqueia scripts injetados.", explicacao: "O navegador não distingue script legítimo de injetado: ambos rodam na mesma origem. O exemplo da aula mostra o fetch do atacante com 200." },
+      ],
+    },
+    {
+      enunciado: "Qual das opções de armazenamento exige uma defesa de CSRF na API?",
+      alternativas: [
+        { texto: "O token em memória, porque ele some ao recarregar e o front precisa pedir outro.", explicacao: "Renovar o token é outro assunto. O token em memória vai num header escrito pelo front, que outro site não consegue escrever." },
+        { texto: "O localStorage, porque qualquer site consegue ler o que outro site guardou.", explicacao: "O localStorage é separado por origem. O risco dele é XSS na sua própria origem, não CSRF." },
+        { texto: "O cookie, porque o navegador o envia sozinho, inclusive em requisições disparadas por outro site.", correta: true, explicacao: "CSRF depende de a credencial ir automaticamente. Header Authorization não vai; cookie vai, salvo o que o SameSite bloquear." },
+        { texto: "Nenhuma: com HTTPS e CORS configurado, CSRF não acontece.", explicacao: "HTTPS protege o transporte e CORS protege a leitura da resposta. Um formulário simples de outro site chega e tem efeito." },
+      ],
+    },
+    {
+      enunciado: "O front fica em app.exemplo.com, a API usa cookie SameSite=Lax, e um atacante controla blog.exemplo.com. Um formulário POST do blog para a API leva o cookie?",
+      alternativas: [
+        { texto: "Não: são origens diferentes, e o SameSite bloqueia qualquer requisição entre origens diferentes.", explicacao: "O SameSite compara sites, não origens. Origem diferente não basta para bloquear." },
+        { texto: "Sim: para o SameSite, os dois são o mesmo site, exemplo.com.", correta: true, explicacao: "Mesmo domínio registrável é o mesmo site. Por isso o SameSite é camada extra, e a API precisa do token anti-CSRF ou da conferência do Origin." },
+        { texto: "Só no Chrome: Firefox e Safari separam subdomínios.", explicacao: "A definição de site (esquema e domínio registrável) é a mesma nos navegadores. O que varia entre eles é o padrão quando o SameSite falta." },
+      ],
+    },
+    {
+      enunciado: "Num BFF (backend for frontend), o que fica guardado no navegador?",
+      alternativas: [
+        { texto: "O access token, cifrado pelo BFF antes de chegar ao navegador.", explicacao: "Cifrar não resolveria: um XSS usaria o token cifrado do mesmo jeito. No BFF, o token não chega ao navegador." },
+        { texto: "O refresh token, em localStorage, e o access token em memória, renovado pelo BFF.", explicacao: "Essa é uma variante de app sem BFF. No BFF, nenhum dos dois tokens vai para o navegador." },
+        { texto: "Um cookie de sessão HttpOnly com o BFF; os tokens ficam no servidor.", correta: true, explicacao: "O BFF guarda os tokens e chama a API com eles. O navegador só tem a sessão com o BFF, que precisa de defesa de CSRF, como a RFC 10017 exige." },
+      ],
+    },
+  ]}
+/>

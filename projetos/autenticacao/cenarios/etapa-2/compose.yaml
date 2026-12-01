@@ -1,0 +1,18 @@
+services:
+  api:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-2-api:1.0.0
+
+  proxy:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-2-proxy:1.0.0
+    depends_on: [api]
+    ports:
+      - "9090:443"
+    networks:
+      default:
+        aliases:
+          - app.interno.lab
+
+  ferramentas:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-2-ferramentas:1.0.0
+    command: sleep infinity
+    init: true
