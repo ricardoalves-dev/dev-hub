@@ -34,7 +34,7 @@ Três saídas, da mais barata à mais imediata:
 | Saída | Como | Defasagem | Custo |
 |---|---|---|---|
 | **Aceitar a janela** | Papel no token, validade curta, renovação relendo o banco | Até a validade do access token | Nenhum por requisição |
-| **Versão de token** | A mudança de papel incrementa a versão do usuário, como no “sair de todos” da aula [Expiração, refresh e logout](../../medio/expiracao-refresh-logout/) | Nenhuma: o token antigo cai, e o cliente renova | Uma consulta (cacheável) da versão |
+| **Versão de token** | A mudança de papel incrementa a versão do usuário, como no “sair de todos” da aula [Expiração, refresh e logout](../../medio/expiracao-refresh-logout/) | Nenhuma (ou o TTL do cache da versão): o token antigo cai, e o cliente renova | Uma consulta (cacheável) da versão |
 | **Consultar o banco** | A rota sensível lê o papel atual (e se a conta está ativa) a cada requisição | Nenhuma | Uma consulta por requisição nessa rota |
 
 Não precisa ser a mesma saída para tudo. Uma rota de leitura comum convive bem com a janela de minutos; exportar dados financeiros, mudar permissões ou apagar algo justifica a consulta. Nesse desenho, o papel no token serve para o front decidir o que mostrar, e quem decide o acesso é o banco.

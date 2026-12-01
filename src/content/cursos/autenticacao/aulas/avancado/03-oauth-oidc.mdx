@@ -72,7 +72,7 @@ A alternativa mais simples é a **API key**: um valor aleatório e longo, enviad
 |---|---|---|
 | Infraestrutura | Nenhuma além de uma tabela | Um servidor de autorização |
 | Validade | Em geral longa, até alguém revogar | Minutos; o serviço pede outro token |
-| Validação | Consulta à tabela a cada requisição | Assinatura e claims, sem consulta |
+| Validação | Consulta à tabela a cada requisição | Assinatura e claims, sem consulta (token JWT, RFC 9068), ou introspecção no servidor de autorização (token opaco, RFC 7662) |
 | Escopo | O que a sua tabela guardar | `scope` e `aud` padronizados |
 | Se vazar | Vale até ser revogada | Vale até o token expirar; o segredo do cliente continua precisando de rotação |
 

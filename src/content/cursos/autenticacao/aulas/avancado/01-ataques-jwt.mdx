@@ -30,7 +30,7 @@ A RFC 7518 (seção 3.6) define o algoritmo `none`: um JWS **sem proteção**, c
 
 ### 2. Confusão HS/RS
 
-A API valida RS256 com a chave **pública**, e a pública é pública: está no JWKS ou num endpoint qualquer. Um validador que escolhe o algoritmo pelo cabeçalho recebe um token com `"alg": "HS256"` e faz o que o HS256 manda: calcula um HMAC usando “a chave” como segredo. A chave que ele tem na mão é a pública, em PEM. O atacante, que também tem a pública, calcula o mesmo HMAC e assina o que quiser (RFC 8725, seção 2.1).
+A API valida RS256 com a chave **pública**, e a pública é pública. Um validador que escolhe o algoritmo pelo cabeçalho recebe um token com `"alg": "HS256"` e faz o que o HS256 manda: calcula um HMAC usando “a chave” como segredo. A chave que ele tem na mão é a pública, em PEM. O atacante precisa dos **mesmos bytes** que o servidor usa como segredo: se o PEM está publicado num endpoint, basta baixá-lo; se só há o JWKS (que publica a chave em JSON, como JWK, e não em PEM), ele reconstrói o PEM a partir dos parâmetros da chave e testa as formatações comuns. Com os bytes certos, calcula o mesmo HMAC e assina o que quiser (RFC 8725, seção 2.1).
 
 A defesa é dupla: a API fixa o algoritmo, e a chave tem um **tipo** que só serve para um algoritmo. Uma chave pública RSA não pode virar segredo de HMAC.
 
@@ -126,7 +126,7 @@ export function verificarArtesanal(token: string, chave: string): Record<string,
 }
 ```
 
-`api-artesanal.ts` emite tokens RS256 (o login, sem senha, para o exemplo caber na tela) e protege `/api/admin/relatorio`. A pública fica em `/chave-publica.pem`, como ficaria num JWKS. A variável `VALIDADOR=jose` troca a validação artesanal pela `jose`, com o algoritmo fixo:
+`api-artesanal.ts` emite tokens RS256 (o login, sem senha, para o exemplo caber na tela) e protege `/api/admin/relatorio`. A pública fica em `/chave-publica.pem`: o servidor a publica em PEM, exatamente os bytes que ele mesmo usa. A variável `VALIDADOR=jose` troca a validação artesanal pela `jose`, com o algoritmo fixo:
 
 ```ts
 import { createServer } from "node:http";
@@ -344,7 +344,7 @@ Leia as linhas:
 
 - A `jose` **não implementa** o `none` no `jwtVerify`: nem pedindo ela aceita. É a parte em que a biblioteca certa já protege você.
 - A confusão HS/RS cai na `jose` mesmo sem `algorithms`, porque a chave passada é um `KeyObject` público, e o HS256 exige uma chave do tipo `secret`. Se o código passasse o **texto** do PEM como segredo (`new TextEncoder().encode(pem)`), a chave seria um segredo comum e o ataque voltaria. Fixar `algorithms` fecha também esse caso.
-- No `jsonwebtoken` 9.0.3, a pública em PEM restringe os algoritmos aceitos aos assimétricos, e o HS256 é recusado. O `none` só passa quando alguém **pede**: `algorithms: ["none"]` com a chave vazia. Uma lista de algoritmos montada a partir de configuração, com `none` dentro, reabre o ataque inteiro.
+- No `jsonwebtoken` 9.0.3, a pública em PEM restringe os algoritmos aceitos aos assimétricos, e o HS256 é recusado. O `none` só passa quando alguém **pede**: `algorithms: ["none"]` e, além disso, a chave vazia (com `none` na lista e um segredo não vazio, ele ainda recusa com `jwt signature is required`). Já num validador que obedece à lista sem essa trava, como um feito à mão, uma lista de algoritmos montada a partir de configuração, com `none` dentro, reabre o ataque inteiro.
 
 ### 3. O segredo fraco, com a `jose` bem configurada
 
@@ -608,7 +608,7 @@ O mesmo vale para o `kid` usado numa consulta ao banco (`SELECT chave FROM chave
   id="autenticacao/avancado/ataques-jwt"
   perguntas={[
     {
-      enunciado: "Um serviço valida RS256 com uma função que lê o alg do cabeçalho e usa “a chave configurada” do jeito que esse alg pede. A chave configurada é a pública, em PEM, publicada no JWKS. Como um usuário comum forja um token de admin?",
+      enunciado: "Um serviço valida RS256 com uma função que lê o alg do cabeçalho e usa “a chave configurada” do jeito que esse alg pede. A chave configurada é a pública, em PEM, e o serviço publica esse mesmo PEM num endpoint. Como um usuário comum forja um token de admin?",
       alternativas: [
         { texto: "Não consegue: com a pública não se assina, só se confere.", explicacao: "Vale para RS256. Com alg HS256, a função usa o PEM como segredo de HMAC, e esse “segredo” é público." },
         { texto: "Assina a carga de admin com alg HS256, usando o PEM público como segredo do HMAC.", correta: true, explicacao: "É a confusão HS/RS. A função calcula o mesmo HMAC com o mesmo PEM e aceita. Algoritmo fixo e chave com tipo certo fecham o ataque." },
