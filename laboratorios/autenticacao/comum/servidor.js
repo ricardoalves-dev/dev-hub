@@ -62,11 +62,12 @@ const env = (nome) => {
   return valor === undefined || valor.trim() === "" ? undefined : valor.trim();
 };
 
-function inteiro(nome, padrao, minimo) {
+function inteiro(nome, padrao, minimo, maximo = Infinity) {
   const texto = env(nome);
   if (texto === undefined) return padrao;
-  if (!/^\d+$/.test(texto) || Number(texto) < minimo) {
-    abortar(`${nome} inválido: "${texto}" (esperado um inteiro >= ${minimo})`);
+  if (!/^\d+$/.test(texto) || Number(texto) < minimo || Number(texto) > maximo) {
+    const faixa = maximo === Infinity ? `>= ${minimo}` : `entre ${minimo} e ${maximo}`;
+    abortar(`${nome} inválido: "${texto}" (esperado um inteiro ${faixa})`);
   }
   return Number(texto);
 }
@@ -79,7 +80,7 @@ if (!MODO || !MODOS.includes(MODO)) {
 const emite = MODO !== "validador";
 const valida = MODO !== "emissor";
 
-const PORT = inteiro("PORT", 8080, 1);
+const PORT = inteiro("PORT", 8080, 1, 65535);
 const VALIDADE = inteiro("JWT_VALIDADE", 900, 1);
 const TOLERANCIA = inteiro("JWT_TOLERANCIA", 0, 0);
 const EMISSOR = env("JWT_EMISSOR");
@@ -247,9 +248,12 @@ function responderJson(res, status, corpo, extras = {}) {
   res.end(texto);
 }
 
-function naoAutorizado(req, res, motivo) {
+// Sem token reconhecido: desafio sem código de erro (RFC 6750, 3.1).
+// Token que chegou e foi recusado: error="invalid_token".
+function naoAutorizado(req, res, motivo, recusado) {
   log("debug", `401 em ${req.method} ${req.url}: ${motivo}`);
-  responderJson(res, 401, { erro: "não autorizado" }, { "WWW-Authenticate": 'Bearer error="invalid_token"' });
+  const desafio = recusado ? 'Bearer realm="api", error="invalid_token"' : 'Bearer realm="api"';
+  responderJson(res, 401, { erro: "não autorizado" }, { "WWW-Authenticate": desafio });
 }
 
 function tokenDoPedido(req) {
@@ -316,7 +320,7 @@ async function rotaApi(req, res, caminho) {
   try {
     payload = await validarToken(token);
   } catch (falha) {
-    naoAutorizado(req, res, `token (${origem}) recusado: ${falha.code ? `${falha.code}: ` : ""}${falha.message}; token ${resumoToken(token)}`);
+    naoAutorizado(req, res, `token (${origem}) recusado: ${falha.code ? `${falha.code}: ` : ""}${falha.message}; token ${resumoToken(token)}`, true);
     return;
   }
   if (caminho === "/api/admin") {

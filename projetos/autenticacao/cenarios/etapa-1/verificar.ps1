@@ -26,9 +26,20 @@ if ($rodando -notcontains 'ferramentas') {
 }
 
 # Sintoma: depois do login, o token ainda vale 25 segundos mais tarde?
-# O JSON é montado dentro do contêiner (\042 = aspas) para não depender de como o PowerShell repassa aspas.
-$comandoLogin = "printf '{\042usuario\042:\042ana\042,\042senha\042:\042ana-senha-do-lab\042}' | curl -s --max-time 5 -X POST -H 'Content-Type: application/json' --data-binary @- http://api:8080/auth/login"
-$login = ((& docker compose @argsCompose exec -T ferramentas sh -c $comandoLogin 2>$null) -join "`n").Trim()
+# O login é tentado até 5 vezes (1 s entre elas) se o serviço ainda não respondeu (000 ou 502).
+# O roteiro não usa aspas duplas (o PowerShell 5.1 as perde ao repassá-las). O JSON é montado dentro do contêiner (\042 = aspas).
+$roteiro = @'
+n=0
+while :; do
+  n=$((n+1))
+  c=$(printf '{\042usuario\042:\042ana\042,\042senha\042:\042ana-senha-do-lab\042}' | curl -s --max-time 5 -X POST -H 'Content-Type: application/json' --data-binary @- -o /tmp/login.json -w '%{http_code}' http://api:8080/auth/login)
+  case $c in 000|502) if [ $n -lt 5 ]; then sleep 1; continue; fi;; esac
+  break
+done
+cat /tmp/login.json
+'@
+$roteiro = $roteiro -replace "`r", ''
+$login = ((& docker compose @argsCompose exec -T ferramentas sh -c $roteiro 2>$null) -join "`n").Trim()
 $token = ''
 if ($login -match '"token"\s*:\s*"([^"]*)"') { $token = $Matches[1] }
 if (-not $token) {

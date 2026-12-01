@@ -119,8 +119,8 @@ import { SignJWT } from "jose";
 
 // O segredo vem do ambiente, nunca do código nem do Git.
 const segredo = process.env.JWT_SEGREDO;
-if (!segredo || segredo.length < 32) {
-  console.error("Defina JWT_SEGREDO com pelo menos 32 caracteres aleatórios.");
+if (!segredo || Buffer.byteLength(segredo) < 32) {
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes aleatórios.");
   process.exit(1);
 }
 

@@ -25,7 +25,8 @@ docker compose exec ferramentas bash
 Para entrar no `login` e chamar o `relatorios` a partir dele:
 
 ```sh
-curl -s -X POST -H 'Content-Type: application/json'   -d '{"usuario":"ana","senha":"ana-senha-do-lab"}' http://login:8080/auth/login
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"usuario":"ana","senha":"ana-senha-do-lab"}' http://login:8080/auth/login
 curl -s -H "Authorization: Bearer <token>" http://relatorios:8080/api/relatorios
 ```
 

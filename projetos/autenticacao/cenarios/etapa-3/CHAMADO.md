@@ -86,7 +86,6 @@ Para aplicar a correção, suba o cenário de novo com os dois arquivos:
 docker compose -f compose.yaml -f correcao.yaml up -d
 ```
 
-
 ## Quando terminar
 
 1. Com o cenário de pé (e a correção aplicada), rode nesta pasta `sh verificar.sh` (Linux, macOS ou Git Bash) ou `./verificar.ps1` (PowerShell; se a política de execução bloquear, use `powershell -ExecutionPolicy Bypass -File verificar.ps1`). Ele imprime `OK` quando o sintoma sumiu ou `AINDA COM PROBLEMA` quando continua.

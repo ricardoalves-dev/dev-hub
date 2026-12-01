@@ -30,10 +30,20 @@ fi
 # (MSYS_NO_PATHCONV evita que o Git Bash do Windows converta caminhos como /lab/ca.crt.)
 # Sintoma: depois do login (guardando os cookies como um navegador), a chamada seguinte que
 # reenvia esses cookies recebe 200? O arquivo de cookies fica dentro do contêiner.
-MSYS_NO_PATHCONV=1 dc exec -T ferramentas rm -f /tmp/cookies.txt
-login="$(printf '%s' '{"usuario":"ana","senha":"ana-senha-do-lab"}' | MSYS_NO_PATHCONV=1 dc exec -T ferramentas \
-  curl --cacert /lab/ca.crt -s --max-time 5 -c /tmp/cookies.txt -X POST -H 'Content-Type: application/json' \
-  --data-binary @- -o /dev/null -w '%{http_code}' https://app.interno.lab/auth/login 2>/dev/null)"
+# O login é tentado até 5 vezes (1 s entre elas) se o serviço ainda não respondeu (000 ou 502).
+roteiro="$(cat <<'ROTEIRO'
+rm -f /tmp/cookies.txt
+n=0
+while :; do
+  n=$((n+1))
+  c=$(printf '{\042usuario\042:\042ana\042,\042senha\042:\042ana-senha-do-lab\042}' | curl --cacert /lab/ca.crt -s --max-time 5 -c /tmp/cookies.txt -X POST -H 'Content-Type: application/json' --data-binary @- -o /dev/null -w '%{http_code}' https://app.interno.lab/auth/login)
+  case $c in 000|502) if [ $n -lt 5 ]; then sleep 1; continue; fi;; esac
+  break
+done
+echo $c
+ROTEIRO
+)"
+login="$(MSYS_NO_PATHCONV=1 dc exec -T ferramentas sh -c "$roteiro" 2>/dev/null)"
 if [ "$login" != "200" ]; then
   ainda_com_problema "O login de ana em https://app.interno.lab/auth/login (com --cacert /lab/ca.crt) respondeu ${login:-000} (esperado 200)."
 fi

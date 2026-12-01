@@ -1,5 +1,5 @@
 # Correção de referência da etapa 3 (fora do zip; usada por laboratorios/testar-etapa.sh).
-# As duas réplicas passam a assinar e validar com o mesmo segredo forte (48 caracteres aleatórios).
+# As duas réplicas passam a assinar e validar com o mesmo segredo forte (64 caracteres aleatórios).
 services:
   api-1:
     environment:

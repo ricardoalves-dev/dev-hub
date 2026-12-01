@@ -136,7 +136,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { verificarArtesanal } from "./jwt-artesanal.ts";
 
 // Par RS256 gerado na inicialização, só para o estudo. A pública é pública de verdade:
-// a API a serve em /chave-publica.pem, como faria um JWKS.
+// a API a serve em /chave-publica.pem, como um endpoint de chave pública.
 const par = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PRIVADA = createPrivateKey(par.privateKey.export({ type: "pkcs8", format: "pem" }));
 const PUBLICA_PEM = par.publicKey.export({ type: "spki", format: "pem" }).toString();

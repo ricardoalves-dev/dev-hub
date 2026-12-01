@@ -32,7 +32,7 @@ curl --cacert /lab/ca.crt -b /tmp/cookies.txt https://app.interno.lab/api/perfil
 
 ### Pelo navegador
 
-O cenário publica a porta `9090` do seu computador. Abra `https://localhost:9090`. O navegador vai avisar que a conexão não é segura, porque o certificado foi emitido pela CA do laboratório, que ele não conhece: use "Avançado" e prossiga mesmo assim (ou, se preferir, importe o arquivo `laboratorios/autenticacao/etapa-2/pki/ca.crt` do repositório como autoridade confiável; é opcional). A página em si não traz interface; use o console do navegador (F12 → Console) para chamar a API:
+O cenário publica a porta `9090` do seu computador. Abra `https://localhost:9090`. O navegador vai avisar que a conexão não é segura, porque o certificado foi emitido pela CA do laboratório, que ele não conhece: use "Avançado" e prossiga mesmo assim (ou, se preferir, copie a CA do kit com `docker compose cp ferramentas:/lab/ca.crt ./ca.crt` e importe o `ca.crt` no navegador como autoridade confiável; é opcional. No Git Bash do Windows, prefixe o comando com `MSYS_NO_PATHCONV=1`). A página em si não traz interface; use o console do navegador (F12 → Console) para chamar a API:
 
 ```js
 await fetch('/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -96,7 +96,6 @@ Para aplicar a correção, suba o cenário de novo com os dois arquivos:
 ```sh
 docker compose -f compose.yaml -f correcao.yaml up -d
 ```
-
 
 ## Quando terminar
 

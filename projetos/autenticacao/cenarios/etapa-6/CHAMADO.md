@@ -4,7 +4,7 @@
 
 > Oi! Fizemos um pentest na API e o relatório trouxe um achado que preocupa: o token de acesso de um ex-funcionário, o `carlos`, que saiu da empresa em agosto, ainda é aceito pela API hoje, meses depois. Ninguém tem a senha dele, mas o token continua circulando num arquivo de backup. Os logins de quem está ativo funcionam normalmente e não queremos tirar a API do ar. Não mexemos no compose. Consegue dar uma olhada?
 
-O token do achado (ele já traz a data de validade que o próprio sistema gravou):
+O token do achado (o token copiado do relatório):
 
 ```
 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjYXJsb3MiLCJwYXBlbCI6InVzdWFyaW8iLCJpYXQiOjE3ODAyNzIwMDAsImV4cCI6MTc4ODIyMDc5OX0.VBuDLpHSS_5OFM0_7vZnDVLw9rSP9d3-wHXp-QdwSTc
@@ -92,7 +92,6 @@ Para aplicar a correção, suba o cenário de novo com os dois arquivos:
 ```sh
 docker compose -f compose.yaml -f correcao.yaml up -d
 ```
-
 
 ## Quando terminar
 

@@ -130,8 +130,8 @@ async function login(inst, usuario, senha) {
   return { res, token: corpo.token };
 }
 
-async function get(inst, rota, { token, cookie } = {}) {
-  const headers = {};
+async function get(inst, rota, { token, cookie, cabecalhos } = {}) {
+  const headers = { ...cabecalhos };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (cookie) headers.Cookie = cookie;
   return fetch(url(inst, rota), { headers });
@@ -167,7 +167,13 @@ conferir("login de usuário inexistente -> 401", (await login("estrito", "zeca",
 const semToken = await get("estrito", "/api/perfil");
 conferir("/api/perfil sem token -> 401", semToken.status === 401, semToken.status);
 conferir("401 com WWW-Authenticate",
-  semToken.headers.get("www-authenticate") === 'Bearer error="invalid_token"', semToken.headers.get("www-authenticate"));
+  semToken.headers.get("www-authenticate") === 'Bearer realm="api"', semToken.headers.get("www-authenticate"));
+const semBearer = await get("estrito", "/api/perfil", { cabecalhos: { Authorization: `Token ${token}` } });
+conferir("Authorization sem Bearer -> 401 sem error no desafio",
+  semBearer.status === 401 && semBearer.headers.get("www-authenticate") === 'Bearer realm="api"', semBearer.headers.get("www-authenticate"));
+const recusado = await get("estrito", "/api/perfil", { token: token.slice(0, -2) + "xx" });
+conferir("token recusado -> 401 com error=invalid_token",
+  recusado.status === 401 && recusado.headers.get("www-authenticate") === 'Bearer realm="api", error="invalid_token"', recusado.headers.get("www-authenticate"));
 const perfil = await get("estrito", "/api/perfil", { token });
 const corpoPerfil = await perfil.json().catch(() => ({}));
 conferir("/api/perfil com token -> 200 {sub, papel}",
@@ -240,7 +246,7 @@ JS
 
 echo "== logs não mostram o segredo"
 logs="$(docker logs "$prefixo-estrito" 2>&1)"
-echo "$logs" | grep -q "401" || falhar "o log de debug não mostra os 401"
+echo "$logs" | grep -qF "[debug] 401 em GET /api/perfil: token (Authorization) recusado" || falhar "o log de debug não mostra o motivo do 401"
 if echo "$logs" | grep -qF "$SEGREDO"; then falhar "o log mostra o JWT_SEGREDO"; fi
 logs_sem="$(docker logs "$prefixo-sem-segredo-1" 2>&1)"
 echo "$logs_sem" | grep -q "\[warn\].*JWT_SEGREDO" || falhar "sem JWT_SEGREDO não há aviso em warn"

@@ -11,7 +11,10 @@ COPY comum/servidor.js ./
 COPY etapa-5/chaves/nova.pem /etc/lab/chave.pem
 COPY etapa-5/chaves/nova.pem.kid /etc/lab/chave.pem.kid
 
-ENV MODO=emissor     PORT=8080     LOG_LEVEL=info     JWT_CHAVE_PRIVADA=/etc/lab/chave.pem
+ENV MODO=emissor \
+    PORT=8080 \
+    LOG_LEVEL=info \
+    JWT_CHAVE_PRIVADA=/etc/lab/chave.pem
 
 EXPOSE 8080
 CMD ["node", "/app/servidor.js"]
