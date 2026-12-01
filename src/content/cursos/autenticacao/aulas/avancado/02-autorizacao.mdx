@@ -1,0 +1,336 @@
+---
+titulo: "Autorização de verdade"
+resumo: "O papel no token é uma foto do momento da emissão: quando ele fica desatualizado e as três saídas (validade curta, consulta ao banco, versão de token). E o IDOR, a falha de autorização mais comum em APIs: o usuário autenticado que lê o recurso de outro, com o código que confere o dono."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import Evolucao from "../../../../../components/Evolucao.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “o token diz que ele é admin”
+
+Na reunião sobre um acesso indevido, a linha do tempo é esta: às 9h, um coordenador perdeu o papel de admin no painel de usuários; às 9h05, ele exportou o relatório financeiro, uma rota só de admin. O time de API defende: “o middleware confere o papel, e o token dele dizia admin”. As duas frases são verdadeiras. O token estava certo quando foi emitido, e a API acreditou nele depois que deixou de estar.
+
+Na mesma semana, um cliente avisa que, trocando o número na URL `/api/pedidos/981` por `982`, viu o pedido de outra pessoa. O token dele era válido, o papel era o certo, e mesmo assim a API entregou o que não devia. Os dois casos são **autorização**: a autenticação funcionou nos dois. Esta aula trata do que a validação do JWT não resolve.
+
+## O conceito: autorização em três perguntas
+
+Depois que o middleware valida o token, a API ainda precisa responder:
+
+1. **Quem é?** O `sub` do token validado. É a autenticação, assunto do básico e do médio.
+2. **Pode usar esta função?** Exportar relatório, apagar usuário: depende do papel. O OWASP chama a falha aqui de *Broken Function Level Authorization* (API5:2023 no *OWASP API Security Top 10*).
+3. **Pode mexer neste objeto?** Este pedido, esta fatura, este arquivo: depende de quem é o dono. A falha aqui é a primeira da lista, *Broken Object Level Authorization* (API1:2023), conhecida pelo nome antigo de **IDOR** (*Insecure Direct Object Reference*).
+
+### O papel no token é uma foto
+
+Quando o login emite o token, ele **copia** o papel do banco para a carga. Daí em diante, o token não sabe de nada que acontece no banco. Se o papel mudar, a cópia no token continua dizendo o que era verdade na emissão, e a assinatura continua válida: ninguém adulterou nada.
+
+A defasagem dura até o token ser substituído. Com o desenho do médio (access token de minutos e renovação pelo refresh token), ela é de **no máximo a validade do access token**, desde que a renovação leia o papel de novo no banco. Se a renovação copiar o papel do token anterior, a defasagem dura a sessão inteira.
+
+Três saídas, da mais barata à mais imediata:
+
+| Saída | Como | Defasagem | Custo |
+|---|---|---|---|
+| **Aceitar a janela** | Papel no token, validade curta, renovação relendo o banco | Até a validade do access token | Nenhum por requisição |
+| **Versão de token** | A mudança de papel incrementa a versão do usuário, como no “sair de todos” da aula [Expiração, refresh e logout](../../medio/expiracao-refresh-logout/) | Nenhuma: o token antigo cai, e o cliente renova | Uma consulta (cacheável) da versão |
+| **Consultar o banco** | A rota sensível lê o papel atual (e se a conta está ativa) a cada requisição | Nenhuma | Uma consulta por requisição nessa rota |
+
+Não precisa ser a mesma saída para tudo. Uma rota de leitura comum convive bem com a janela de minutos; exportar dados financeiros, mudar permissões ou apagar algo justifica a consulta. Nesse desenho, o papel no token serve para o front decidir o que mostrar, e quem decide o acesso é o banco.
+
+### IDOR: o recurso é de quem pediu?
+
+O IDOR acontece quando a rota busca o objeto **só pelo id** que veio na requisição: `pedidos.get(id)`, `SELECT * FROM pedidos WHERE id = $1`. O token prova quem é o usuário, e nenhuma linha do código liga essa identidade ao pedido. A correção é ligar:
+
+- **O dono entra na busca**: `WHERE id = $1 AND dono = $2`, com `$2` vindo do `sub` do token **validado**. Nunca de um parâmetro, de um header ou do corpo, que o cliente escolhe.
+- **Toda rota que recebe um id confere**: ler, alterar, apagar, baixar o anexo, listar os itens do pedido. O IDOR costuma estar na rota que alguém esqueceu.
+- **`404` para o objeto de outro**: como na aula [Autenticação × autorização](../../basico/autenticacao-autorizacao/), o `403` confirmaria que o id existe. Para quem não é dono, o pedido não existe.
+- **Exceções explícitas**: o atendente que pode ver o pedido de qualquer cliente é uma regra de papel, escrita no código, não a ausência da conferência.
+
+Trocar ids sequenciais por UUID dificulta **adivinhar** um id, mas não é a correção: ids vazam em URLs compartilhadas, logs, e-mails e respostas de outras rotas. Com a conferência do dono, conhecer o id não dá acesso a nada.
+
+## A analogia: o crachá impresso
+
+O crachá da empresa foi impresso com o cargo “gerente”. Quando a pessoa muda de área, o cargo muda no RH, mas o crachá no bolso continua dizendo “gerente”, e a portaria que só olha o crachá continua liberando o andar da diretoria. As saídas são as mesmas da tabela: crachás que vencem toda semana, uma lista de crachás cancelados na portaria, ou a portaria consultar o sistema do RH a cada passagem.
+
+O IDOR é outra coisa: o crachá abre o andar certo, e lá dentro as gavetas não têm fechadura. Qualquer funcionário daquele andar abre a gaveta do colega. A conferência do dono é a fechadura de cada gaveta.
+
+## O diagrama: as três portas
+
+```text
+ GET /api/pedidos/982   Authorization: Bearer eyJ... (sub u1, papel leitor)
+        │
+        ▼
+ 1. quem é? ─────────── jwtVerify ............... falhou ─▶ 401
+        │ u1
+        ▼
+ 2. pode usar a função? papel exigido pela rota .. não ────▶ 403
+        │                (rota sensível: papel lido do BANCO, não do token)
+        ▼
+ 3. pode este objeto?   pedido 982 tem dono u1? .. não ────▶ 404
+        │                (busca por id E dono)
+        ▼
+       200
+```
+
+## Na prática: o papel desatualizado e o IDOR, antes e depois
+
+`api-pedidos.ts` reaproveita o `validar-jwt.ts` da aula [Validar JWT na API](../../medio/validar-jwt/), **sem mudança**, para a pergunta 1. Rode com `JWT_SEGREDO` definido, como lá. O “banco” fica em `Map`s, e duas rotas de estudo fazem o papel do login (sem senha) e do painel de usuários. `VERSAO=corrigida` liga a consulta do papel no banco e a conferência do dono:
+
+```ts
+import { createServer } from "node:http";
+import type { ServerResponse } from "node:http";
+import { SignJWT } from "jose";
+import { validarRequisicao } from "./validar-jwt.ts";
+
+// VERSAO=corrigida: papel consultado no banco e dono do pedido conferido.
+// Sem ela: papel lido do token e pedido buscado só pelo id.
+const CORRIGIDA = process.env.VERSAO === "corrigida";
+const SEGREDO = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
+
+// O "banco", em memória para caber na tela.
+type Papel = "admin" | "leitor";
+const usuarios = new Map<string, { papel: Papel; ativo: boolean }>([
+  ["u1", { papel: "leitor", ativo: true }],
+  ["u2", { papel: "admin", ativo: true }],
+]);
+const pedidos = new Map<number, { dono: string; total: number }>([
+  [981, { dono: "u1", total: 120 }],
+  [982, { dono: "u2", total: 4300 }],
+]);
+
+function json(res: ServerResponse, status: number, corpo: unknown, cabecalhos: Record<string, string> = {}) {
+  res.writeHead(status, { "Content-Type": "application/json", ...cabecalhos });
+  res.end(JSON.stringify(corpo) + "\n");
+}
+
+const servidor = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+  // Só para o estudo: o login (sem senha) e o painel que muda o papel de alguém no banco.
+  if (req.method === "POST" && url.pathname === "/entrar") {
+    const id = url.searchParams.get("usuario") ?? "";
+    const usuario = usuarios.get(id);
+    if (!usuario) return json(res, 401, { erro: "usuário desconhecido" }, { "WWW-Authenticate": 'Bearer realm="api"' });
+    const token = await new SignJWT({ papel: usuario.papel }) // o papel de AGORA, copiado para o token
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setSubject(id)
+      .setIssuer("https://auth.exemplo.com")
+      .setAudience("api-pedidos")
+      .setExpirationTime("10m")
+      .sign(SEGREDO);
+    return json(res, 200, { token });
+  }
+  if (req.method === "POST" && url.pathname === "/painel/rebaixar") {
+    const usuario = usuarios.get(url.searchParams.get("usuario") ?? "");
+    if (usuario) usuario.papel = "leitor";
+    return json(res, 200, { ok: !!usuario });
+  }
+
+  // 1. Autenticação: quem é. O middleware da aula "Validar JWT na API", sem mudança.
+  const resultado = await validarRequisicao(req);
+  if (!resultado.ok) {
+    return json(res, 401, { erro: "autenticação necessária" }, { "WWW-Authenticate": resultado.desafio });
+  }
+  const { id, papel: papelDoToken } = resultado.usuario;
+
+  // 2. Autorização por papel: o token diz o que era verdade na emissão; o banco diz o que é agora.
+  if (req.method === "GET" && url.pathname === "/api/admin/relatorio") {
+    const noBanco = usuarios.get(id);
+    const papel = CORRIGIDA ? (noBanco?.ativo ? noBanco.papel : undefined) : papelDoToken;
+    if (papel !== "admin") {
+      console.log(`403 ${url.pathname}: ${id} (token diz ${papelDoToken}, banco diz ${noBanco?.papel})`);
+      return json(res, 403, { erro: "permissão insuficiente" });
+    }
+    return json(res, 200, { relatorio: "faturamento de novembro" });
+  }
+
+  // 3. Autorização por objeto: o pedido existe, mas é DESTE usuário?
+  const rota = url.pathname.match(/^\/api\/pedidos\/(\d+)$/);
+  if (req.method === "GET" && rota) {
+    const pedido = pedidos.get(Number(rota[1]));
+    if (!pedido || (CORRIGIDA && pedido.dono !== id)) {
+      // 404, e não 403: para quem não é dono, o pedido "não existe" (não confirma que o id é válido).
+      if (pedido) console.log(`404 ${url.pathname}: ${id} pediu um pedido de ${pedido.dono}`);
+      return json(res, 404, { erro: "não encontrado" });
+    }
+    return json(res, 200, { id: Number(rota[1]), ...pedido });
+  }
+
+  return json(res, 404, { erro: "não encontrado" });
+});
+
+servidor.listen(3000, "127.0.0.1", () => console.log(`API em http://127.0.0.1:3000 (${CORRIGIDA ? "corrigida" : "ingênua"})`));
+```
+
+O `u1` é um cliente comum; o `u2` começa como admin. `testar.sh` faz o login dos dois, testa o pedido de outro, e rebaixa o `u2` **depois** de ele já ter o token:
+
+```bash
+entrar() { curl -s -X POST "http://127.0.0.1:3000/entrar?usuario=$1" | node -pe 'JSON.parse(require("fs").readFileSync(0)).token'; }
+chamar() { echo "$1: $(curl -s -w '%{http_code} ' -o corpo.txt -H "Authorization: Bearer $2" "http://127.0.0.1:3000$3")$(cat corpo.txt)"; }
+
+U1=$(entrar u1)  # leitor
+U2=$(entrar u2)  # admin, por enquanto
+chamar "u1 lê o próprio pedido 981" "$U1" /api/pedidos/981
+chamar "u1 lê o pedido 982, de u2" "$U1" /api/pedidos/982
+chamar "u2 abre o relatório" "$U2" /api/admin/relatorio
+curl -s -X POST "http://127.0.0.1:3000/painel/rebaixar?usuario=u2" > /dev/null
+chamar "u2 rebaixado a leitor, com o mesmo token" "$U2" /api/admin/relatorio
+```
+
+Primeiro a versão ingênua (`node api-pedidos.ts`, e `sh testar.sh` em outro terminal):
+
+```text
+u1 lê o próprio pedido 981: 200 {"id":981,"dono":"u1","total":120}
+u1 lê o pedido 982, de u2: 200 {"id":982,"dono":"u2","total":4300}
+u2 abre o relatório: 200 {"relatorio":"faturamento de novembro"}
+u2 rebaixado a leitor, com o mesmo token: 200 {"relatorio":"faturamento de novembro"}
+```
+
+Os dois problemas da reunião, em quatro linhas. O `u1` leu o pedido do `u2` só trocando o número. E o `u2`, já rebaixado no banco, abriu o relatório com o token antigo: o token **ainda diz admin**, e a assinatura está perfeita.
+
+Agora `VERSAO=corrigida node api-pedidos.ts` e o mesmo script:
+
+```text
+u1 lê o próprio pedido 981: 200 {"id":981,"dono":"u1","total":120}
+u1 lê o pedido 982, de u2: 404 {"erro":"não encontrado"}
+u2 abre o relatório: 200 {"relatorio":"faturamento de novembro"}
+u2 rebaixado a leitor, com o mesmo token: 403 {"erro":"permissão insuficiente"}
+```
+
+```text
+API em http://127.0.0.1:3000 (corrigida)
+404 /api/pedidos/982: u1 pediu um pedido de u2
+403 /api/admin/relatorio: u2 (token diz admin, banco diz leitor)
+```
+
+O mesmo token do `u2` agora recebe `403`, e o log mostra a divergência entre token e banco, que é exatamente o que você vai querer ver num incidente. O `u1` recebe `404` para o pedido alheio, igual ao de um pedido inexistente; no log, a tentativa fica registrada com o dono verdadeiro. Uma sequência dessas linhas, de um mesmo usuário, percorrendo ids, é a assinatura de alguém enumerando recursos.
+
+Repare no que **não** mudou: o `validar-jwt.ts`. Os dois defeitos não eram de validação de token; nenhum ajuste no JWT os resolveria.
+
+<Callout tipo="dica">
+Num banco de verdade, a conferência do dono vai para a consulta: `SELECT ... FROM pedidos WHERE id = $1 AND dono = $2`. Se a busca nunca devolve o pedido de outro, não há `if` para esquecer depois. O mesmo vale para `UPDATE` e `DELETE`: sem o `AND dono = $2`, o IDOR está na escrita, que é pior.
+</Callout>
+
+<Evolucao
+  de="autenticacao/medio/validar-jwt"
+  antes="papel lido do token e acesso decidido só pelo papel da rota"
+  agora="papel consultado no banco nas rotas sensíveis e dono conferido em cada objeto"
+>
+O middleware do médio responde “quem é” e “que papel o token diz”. Agora a API responde as outras duas perguntas: o papel que vale **agora**, nas rotas em que minutos de defasagem não são aceitáveis, e se o objeto pedido é do usuário. Um rebaixamento passa a valer na hora, e trocar o número na URL deixa de dar acesso.
+</Evolucao>
+
+### A mesma conferência no Express
+
+No Express 5.2.1, o middleware de autenticação continua genérico, e a conferência do dono fica na rota, porque só ela sabe qual recurso está sendo pedido (`express-dono.ts`):
+
+```ts
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
+import { validarRequisicao } from "./validar-jwt.ts";
+import type { Usuario } from "./validar-jwt.ts";
+
+const pedidos = new Map<number, { dono: string; total: number }>([
+  [981, { dono: "u1", total: 120 }],
+  [982, { dono: "u2", total: 4300 }],
+]);
+const app = express();
+
+app.use("/api", async (req: Request, res: Response, next: NextFunction) => {
+  const resultado = await validarRequisicao(req);
+  if (!resultado.ok) {
+    res.set("WWW-Authenticate", resultado.desafio).status(401).json({ erro: "autenticação necessária" });
+    return;
+  }
+  res.locals.usuario = resultado.usuario;
+  next();
+});
+
+app.get("/api/pedidos/:id", (req, res) => {
+  const pedido = pedidos.get(Number(req.params.id));
+  // A conferência do dono mora na rota (ou no serviço que ela chama), não no middleware:
+  // só a rota sabe qual recurso está sendo pedido.
+  if (!pedido || pedido.dono !== (res.locals.usuario as Usuario).id) {
+    res.status(404).json({ erro: "não encontrado" });
+    return;
+  }
+  res.json({ id: Number(req.params.id), ...pedido });
+});
+
+app.listen(3001, "127.0.0.1", () => console.log("API (Express) em http://127.0.0.1:3001"));
+```
+
+Com a `api-pedidos.ts` de pé para emitir o token, `testar-express.sh`:
+
+```bash
+U1=$(curl -s -X POST "http://127.0.0.1:3000/entrar?usuario=u1" | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+for id in 981 982; do
+  echo "u1 lê o pedido $id: $(curl -s -w '%{http_code} ' -o corpo.txt -H "Authorization: Bearer $U1" "http://127.0.0.1:3001/api/pedidos/$id")$(cat corpo.txt)"
+done
+```
+
+```text
+u1 lê o pedido 981: 200 {"id":981,"dono":"u1","total":120}
+u1 lê o pedido 982: 404 {"erro":"não encontrado"}
+```
+
+## Resumo
+
+- Autorização são duas perguntas depois da autenticação: **pode usar a função** (papel) e **pode mexer neste objeto** (dono).
+- O papel no token é uma **foto da emissão**. Uma mudança no banco só chega ao token quando ele é substituído; a renovação tem de reler o banco.
+- Para rotas sensíveis, **consulte o papel atual** (ou use versão de token). Para o resto, a janela de um access token curto costuma ser aceitável.
+- **IDOR** (API1:2023, BOLA): buscar o objeto só pelo id. A correção é buscar por id **e** dono, com o dono vindo do `sub` validado, em toda rota que recebe um id.
+- `404` para o objeto de outro. UUID não substitui a conferência do dono.
+
+<NaReuniao
+  frases={[
+    "O token dele estava correto quando foi emitido. O papel no token é uma foto: o rebaixamento no banco só chega ao token na próxima emissão, e nas rotas sensíveis a gente precisa consultar o papel atual.",
+    "Isso é IDOR: a rota busca o pedido só pelo id. A correção é buscar por id e dono, com o dono vindo do sub do token, em toda rota que recebe um id.",
+    "Trocar o id por UUID não fecha o IDOR, só dificulta adivinhar. Ids vazam em links e logs; quem fecha é a conferência do dono.",
+  ]}
+  mitos={[
+    { mito: "Se o token diz admin, é admin.", verdade: "O papel no token vale até ele expirar. Uma permissão revogada no banco não chega ao token; rotas sensíveis consultam o papel atual, ou a mudança incrementa a versão de token." },
+    { mito: "Se o token é válido e o papel é o certo, a requisição está autorizada.", verdade: "Falta saber se o objeto pedido é do usuário. Sem conferir o dono, qualquer cliente lê o pedido de outro trocando o número na URL." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/avancado/autorizacao"
+  perguntas={[
+    {
+      enunciado: "Um usuário recebeu às 13h58 um access token de 10 minutos com papel admin. Às 14h, ele é rebaixado no banco. A API decide pelo papel do token. Até quando ele abre as rotas de admin?",
+      alternativas: [
+        { texto: "Até as 14h: a assinatura deixa de conferir quando o banco muda.", explicacao: "A assinatura cobre o conteúdo do token, que não mudou. Ela continua válida até o fim." },
+        { texto: "Até cerca de 14h08, quando vence o exp do token emitido às 13h58.", correta: true, explicacao: "O papel é uma cópia da emissão. Sem consulta ao banco ou versão de token, ele vale até o exp. Se a renovação reler o banco, o token novo já vem como leitor." },
+        { texto: "Até ele fazer logout, porque o logout apaga o papel do token no servidor.", explicacao: "O servidor não guarda o token para apagar nada nele. O logout revoga o refresh token; o access token vale até o exp." },
+      ],
+    },
+    {
+      enunciado: "Na rota GET /api/faturas/:id, a API valida o token e confere o papel cliente. Um cliente troca o id na URL e vê a fatura de outra pessoa. O que falta?",
+      alternativas: [
+        { texto: "Trocar os ids sequenciais por UUID, para ninguém conseguir adivinhar o número de outra fatura.", explicacao: "Dificulta adivinhar, mas o id vaza em links e logs. Com o id na mão, a falha continua." },
+        { texto: "Conferir o aud do token, que deveria ser específico para cada fatura.", explicacao: "O aud identifica a API, não um recurso. O token foi emitido para esta API e está correto." },
+        { texto: "Buscar a fatura por id e dono, com o dono vindo do sub do token.", correta: true, explicacao: "É o IDOR (API1:2023). A identidade provada pelo token precisa entrar na busca do objeto, em toda rota que recebe um id." },
+        { texto: "Exigir o papel admin na rota.", explicacao: "Clientes precisam ver as próprias faturas. A pergunta não é o papel, é de quem é o objeto." },
+      ],
+    },
+    {
+      enunciado: "Um cliente pede o pedido de outro cliente. Por que a API responde 404, e não 403?",
+      alternativas: [
+        { texto: "Para não confirmar, a quem não é dono, que existe um pedido com aquele id.", correta: true, explicacao: "O 403 diria “existe, mas não é seu”, o que ajuda a enumerar ids válidos. Para quem não é dono, o pedido não existe." },
+        { texto: "Porque 403 só pode ser usado quando o token está expirado ou foi revogado.", explicacao: "Token expirado é 401. O 403 é para identidade conhecida sem permissão; aqui ele é evitado só para não vazar a existência." },
+        { texto: "Porque a RFC 9110 proíbe 403 quando o recurso pertence a outro usuário.", explicacao: "A RFC permite os dois e cita o 404 como opção para esconder a existência do recurso. É uma escolha, não uma proibição." },
+      ],
+    },
+    {
+      enunciado: "Na conferência do dono, de onde deve vir o id do usuário que faz a requisição?",
+      alternativas: [
+        { texto: "De um header X-Usuario-Id que o front preenche depois do login.", explicacao: "O cliente escreve o header que quiser. Bastaria trocar o valor para virar outro usuário." },
+        { texto: "Do sub do token, depois que a assinatura e as claims foram validadas.", correta: true, explicacao: "O sub só merece confiança depois da validação da assinatura e das claims. É a única identidade que o cliente não escolhe." },
+        { texto: "Do parâmetro ?usuario= na URL, que o front já envia em todas as chamadas.", explicacao: "Qualquer valor que o cliente escolhe serve para se passar por outro. O id precisa vir de algo que a API conferiu." },
+        { texto: "Do campo dono no corpo da requisição.", explicacao: "Mesmo problema: o corpo é escrito pelo cliente." },
+      ],
+    },
+  ]}
+/>

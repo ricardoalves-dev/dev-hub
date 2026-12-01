@@ -1,0 +1,276 @@
+---
+titulo: "Diagnóstico de problemas de autenticação"
+resumo: "Um método para o “está dando 401”: onde a credencial se perdeu (não saiu, não chegou ou foi recusada), o roteiro DevTools → curl -v com cookie jar → decodificar → relógio → iss/aud/chave → logs, aplicado a um caso real de relógio. É a ponte para o laboratório e fecha com a retrospectiva do curso."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “está dando 401, alguém troca o segredo?”
+
+O canal do incidente enche de hipóteses em dez minutos: “o token deve estar inválido, troca o segredo”, “aumenta a tolerância de relógio”, “reinicia a API”, “é o front, de novo”. Cada sugestão mexe numa peça diferente, e nenhuma veio de uma evidência. Se uma delas fizer o sintoma sumir, ninguém vai saber por quê, e o problema volta.
+
+O `401` diz uma coisa só: **a API não aceitou a credencial desta requisição**. Ele não diz se a credencial chegou, nem por que foi recusada. Esta aula organiza as causas e dá um roteiro em seis passos, na ordem em que eles eliminam hipóteses. É o método que o laboratório vai cobrar.
+
+## O conceito: onde a credencial se perdeu?
+
+Toda causa de `401` cai numa de três etapas do caminho da credencial:
+
+| Etapa | O que acontece | Exemplos | Onde se vê |
+|---|---|---|---|
+| **1. Não saiu do cliente** | O navegador ou o código não mandou a credencial | Cookie que o navegador não envia (`Path`, `Domain`, `Secure` em HTTP, `SameSite`, expirado); header com nome errado; interceptor que não roda naquela chamada | Requisição sem `Cookie`/`Authorization` |
+| **2. Não chegou à API** | Saiu, mas algo no caminho tirou ou respondeu antes | Proxy ou gateway que descarta o header; `401` dado pelo próprio gateway | Requisição com a credencial e log da API sem a requisição |
+| **3. Chegou e foi recusada** | A API recebeu e alguma verificação falhou | Expirado; relógio de uma das máquinas errado; `iss` ou `aud` diferente; outra chave ou outro segredo; algoritmo fora da lista; sessão que sumiu do servidor | Log da API com o motivo |
+
+Com as convenções deste curso, a resposta já dá uma pista da etapa. Na API com `Bearer` do médio, um `401` **sem** `error=` significa que nenhum token `Bearer` foi reconhecido na requisição (etapa 1 ou 2), e `error="invalid_token"` significa que o token chegou e falhou numa verificação (etapa 3). Na sessão em cookie do básico, o esquema próprio `Session realm="api"` aparece nos dois casos (sessão ausente ou expirada), e a distinção fica para o log e para o `Cookie` da requisição. E confira **quem** respondeu: um `401` com página HTML de um gateway não veio da sua API.
+
+### O roteiro
+
+1. **DevTools.** Na aba **Network**, abra a requisição que falhou: ela levou `Cookie` ou `Authorization`? Qual o status, o `WWW-Authenticate` e quem respondeu? No Chrome e no Edge, a aba **Cookies** da requisição tem a opção *Show filtered-out request cookies*, que lista os cookies que o navegador **deixou de enviar**, com o motivo do bloqueio. Na aba **Application → Cookies**, confira os atributos do cookie guardado.
+2. **`curl -v` com cookie jar.** Reproduza fora do navegador: `curl -v -c jar.txt` no login e `curl -v -b jar.txt -c jar.txt` nas chamadas seguintes. O `-v` mostra o que **saiu** (linhas `>`) e o que **voltou** (linhas `<`), e o jar mostra o que o `curl` guardou e com quais atributos (aula [Cookies e sessão](../../basico/cookies-sessao/)). Se o `curl` funciona e o navegador não, o problema é do cliente (etapa 1).
+3. **Decodificar o token.** Cabeçalho (`alg`, `kid`, `typ`) e carga (`iss`, `aud`, `sub`, `iat`, `nbf`, `exp`). Decodificar não valida, mas mostra o que o token **afirma**.
+4. **Relógio.** Compare `iat`, `nbf` e `exp` com o relógio **de quem valida**, e não com o do seu notebook. O header `Date` da resposta da API é esse relógio. Validade curta demais (`exp − iat`), um `nbf` no futuro ou um `exp` que já passou por poucos segundos apontam para cá.
+5. **`iss`, `aud` e chave.** Compare o `iss` e o `aud` do token com o que a API espera, **caractere por caractere** (a comparação é de texto exato). Depois a chave: o `kid` do token está no JWKS que a API usa? O segredo HS256 é o mesmo no emissor e em todas as instâncias que validam?
+6. **Logs.** O log da API com o código do erro (na `jose`, `ERR_JWT_EXPIRED`, `ERR_JWT_CLAIM_VALIDATION_FAILED`, `ERR_JWS_SIGNATURE_VERIFICATION_FAILED`, `ERR_JWKS_NO_MATCHING_KEY`...) confirma ou derruba a hipótese dos passos anteriores. Se você tem acesso a ele desde o início, ótimo: ele encurta o caminho. Mas o roteiro funciona também quando o log é de outro time, ou quando a API não registra o motivo.
+
+Cada passo responde a uma pergunta e elimina uma etapa inteira. Pular para o passo 5 (“troca o segredo”) sem saber se o token chegou é chutar.
+
+## A analogia: a carta devolvida
+
+Uma carta volta com o carimbo “devolvida”. Antes de reescrever o conteúdo, o carteiro experiente pergunta onde ela parou: nunca saiu da caixa de correio do remetente (não saiu do cliente)? Extraviou-se na agência (o gateway)? Ou chegou e o destinatário recusou, e aí o carimbo diz o motivo: endereço errado (`aud`), remetente desconhecido (`iss`), firma que não confere (a chave), carta com data de amanhã (o relógio)? O carimbo “devolvida” sozinho é o `401`; o motivo está no verso, e alguém precisa olhar.
+
+## O diagrama: o roteiro como árvore
+
+```text
+ 401
+  │
+  ├─ quem respondeu? HTML do gateway ──────────────────▶ etapa 2: proxy, gateway
+  │
+  ├─ a requisição levou Cookie/Authorization? (DevTools, curl -v)
+  │     não ──▶ etapa 1: atributos do cookie, nome do header, código do cliente
+  │
+  ├─ WWW-Authenticate sem error=  ──▶ o token não foi reconhecido: esquema, formato
+  │
+  └─ error="invalid_token": chegou e foi recusado (etapa 3)
+        ├─ decodificar: exp − iat, nbf, exp × header Date ──▶ validade, relógio
+        ├─ iss, aud: texto exato × configuração da API ─────▶ emissor, destinatário
+        ├─ kid × JWKS, segredo × instâncias ────────────────▶ chave
+        └─ log: código do erro ─────────────────────────────▶ confirma a hipótese
+```
+
+## Na prática: um 401 de relógio, pelo roteiro
+
+O caso: um serviço de login roda numa máquina com o relógio **90 segundos adiantado**. Os tokens que ele emite são legítimos (mesmo segredo, mesmo `iss`, mesmo `aud`), mas as datas vêm do relógio errado. A API é a do médio, sem mudança nenhuma: o `validar-jwt.ts` e o `servidor.ts` da aula [Validar JWT na API](../../medio/validar-jwt/), com `JWT_SEGREDO` definido e `clockTolerance: 5`.
+
+`emissor-adiantado.ts` faz o papel desse login:
+
+```ts
+import { SignJWT } from "jose";
+
+// Faz o papel de um login rodando numa máquina com o relógio 90 segundos ADIANTADO.
+// O token é legítimo: mesmo segredo, mesmo iss, mesmo aud. Só as datas vêm do relógio errado.
+const agora = Math.floor(Date.now() / 1000) + 90;
+const token = await new SignJWT({ papel: "leitor" })
+  .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+  .setSubject("u1")
+  .setIssuer("https://auth.exemplo.com")
+  .setAudience("api-pedidos")
+  .setIssuedAt(agora)
+  .setNotBefore(agora) // "não vale antes de agora", pelo relógio do emissor
+  .setExpirationTime(agora + 600)
+  .sign(new TextEncoder().encode(process.env.JWT_SEGREDO ?? ""));
+console.log(token);
+```
+
+### Triagem: chegou ou não chegou?
+
+`triagem.sh` compara a mesma chamada com o header escrito errado (a grafia britânica, `Authorisation`, um erro real de digitação) e certo:
+
+```bash
+TOKEN=$(node emissor-adiantado.ts)
+status() { curl -s -o /dev/null -w '%{http_code} %header{www-authenticate}\n' "$@" http://127.0.0.1:3000/api/pedidos; }
+echo "header com erro de digitação: $(status -H "Authorisation: Bearer $TOKEN")"
+echo "header certo:                 $(status -H "Authorization: Bearer $TOKEN")"
+```
+
+Com `node servidor.ts` de pé, em outro terminal, `sh triagem.sh`:
+
+```text
+header com erro de digitação: 401 Bearer realm="api"
+header certo:                 401 Bearer realm="api", error="invalid_token"
+```
+
+O mesmo `401`, duas situações diferentes. A primeira resposta não tem `error=`: o token nem foi reconhecido, porque o header não se chama `Authorization`. A segunda tem `invalid_token`: o token chegou e falhou numa verificação. Daqui em diante, o caso é a segunda, etapa 3.
+
+### Passos 2 a 4: `curl -v`, decodificar e comparar com o relógio da API
+
+`inspecionar.ts` junta os passos 3 e 4: chama a API, lê o header `Date` da resposta e mostra cada data do token em relação a ele:
+
+```ts
+import { decodeJwt, decodeProtectedHeader } from "jose";
+
+// Uso: node inspecionar.ts <url> <token>
+// Passos 3 e 4 do roteiro: decodifica o token e compara as datas com o relógio do SERVIDOR
+// (o header Date da resposta), não com o da sua máquina.
+const [url = "", token = ""] = process.argv.slice(2);
+const resposta = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+const servidor = Math.floor(new Date(resposta.headers.get("date") ?? "").getTime() / 1000);
+
+console.log("status:          ", resposta.status, resposta.headers.get("www-authenticate") ?? "");
+console.log("cabeçalho:       ", JSON.stringify(decodeProtectedHeader(token)));
+const { iat, nbf, exp, ...resto } = decodeJwt(token);
+console.log("claims:          ", JSON.stringify(resto));
+for (const [nome, valor] of [["iat", iat], ["nbf", nbf], ["exp", exp]] as const) {
+  if (valor === undefined) { console.log(`${nome}:              ausente`); continue; }
+  const delta = valor - servidor;
+  const quando = delta === 0 ? "agora" : delta > 0 ? `daqui a ${delta} s` : `há ${-delta} s`;
+  console.log(`${nome}: ${new Date(valor * 1000).toISOString()} (${quando}, pelo relógio do servidor)`);
+}
+console.log("relógio local − servidor:", Math.floor(Date.now() / 1000) - servidor, "s");
+```
+
+`roteiro.sh` roda o `curl -v` (filtrando as linhas que importam) e o `inspecionar.ts`:
+
+```bash
+TOKEN=$(node emissor-adiantado.ts)
+echo "== curl -v (só as linhas que importam)"
+curl -sv -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/pedidos 2>&1 \
+  | grep -E '^> (GET|Authorization)|^< (HTTP|WWW-Authenticate|Date)' | cut -c1-90
+echo "== inspecionar"
+node inspecionar.ts http://127.0.0.1:3000/api/pedidos "$TOKEN"
+```
+
+```bash
+sh roteiro.sh
+```
+
+```text
+== curl -v (só as linhas que importam)
+> GET /api/pedidos HTTP/1.1
+> Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJwYXBlbCI6ImxlaXRvciIsInN1Y
+< HTTP/1.1 401 Unauthorized
+< WWW-Authenticate: Bearer realm="api", error="invalid_token"
+< Date: Tue, 01 Dec 2026 00:24:17 GMT
+== inspecionar
+status:           401 Bearer realm="api", error="invalid_token"
+cabeçalho:        {"alg":"HS256","typ":"JWT"}
+claims:           {"papel":"leitor","sub":"u1","iss":"https://auth.exemplo.com","aud":"api-pedidos"}
+iat: 2026-12-01T00:25:47.000Z (daqui a 89 s, pelo relógio do servidor)
+nbf: 2026-12-01T00:25:47.000Z (daqui a 89 s, pelo relógio do servidor)
+exp: 2026-12-01T00:35:47.000Z (daqui a 689 s, pelo relógio do servidor)
+relógio local − servidor: 0 s
+```
+
+Leia na ordem do roteiro:
+
+- **`curl -v`**: o `Authorization` saiu (linha `>`), e a API respondeu `invalid_token` (linhas `<`). Etapas 1 e 2 descartadas.
+- **Decodificar**: `alg` HS256, `iss` e `aud` com os valores que o `validar-jwt.ts` espera, validade de 10 minutos (`exp − iat` = 600 s). Nada estranho na carga.
+- **Relógio**: o token foi “emitido” 89 segundos **no futuro** do relógio da API (a diferença de 1 s para os 90 vem da resolução de 1 segundo do header `Date`). O `nbf` diz “não vale antes de daqui a 89 s”, e a tolerância da API é de 5 s.
+
+Aqui a última linha não acusou nada: o `inspecionar.ts` rodou na mesma máquina da API. O relógio com problema é o do **emissor**, e só a comparação das datas do token com o header `Date` mostra isso.
+
+### Passo 6: o log confirma
+
+```text
+API em http://127.0.0.1:3000
+401 GET /api/pedidos: sem credencial
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: "nbf" claim timestamp check failed
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: "nbf" claim timestamp check failed
+401 GET /api/pedidos: ERR_JWT_CLAIM_VALIDATION_FAILED: "nbf" claim timestamp check failed
+```
+
+O log é da mesma execução: a triagem e depois o roteiro, com a API no ar. A primeira linha é a chamada com o header errado; a segunda, a com o header certo; as duas últimas, a do `curl` e a do `inspecionar.ts`. O código diz exatamente o que o roteiro encontrou: o `nbf`.
+
+E a correção? **Sincronizar o relógio do emissor** (NTP), não aumentar a tolerância da API para 100 segundos. A tolerância estenderia a validade de **todos** os tokens, inclusive os expirados, para compensar uma máquina com defeito. Se o emissor não pusesse `nbf`, a mesma máquina adiantada produziria tokens que valem 90 segundos **a mais** em cada validador, um sintoma bem mais difícil de notar.
+
+<Callout tipo="dica">
+O roteiro vale para tokens que você nem consegue decodificar (opacos) e para sessão em cookie: os passos 1 e 2 são os mesmos, e o passo 3 vira “a sessão existe no servidor?”. O que muda é onde está o estado: no token, você lê; na sessão, você consulta o armazenamento de sessões.
+</Callout>
+
+## Antes do laboratório
+
+O [laboratório de diagnóstico](../../projeto/) é a aplicação deste roteiro, chamado por chamado. Algumas orientações:
+
+- **Rode tudo pelo serviço `ferramentas`**, na rede do cenário: `curl`, `openssl` e `node` estão nele. Para decodificar um token lá dentro, um `node -e` com `Buffer.from(parte, "base64url")` basta.
+- **Siga a ordem.** Comece pelo que saiu e pelo que voltou (`curl -v`, com cookie jar quando houver cookie), depois decodifique, depois compare relógios, `iss`, `aud` e chaves, e use os logs (`docker compose logs <serviço>`) para confirmar. Os ajustes de log listados em cada chamado existem para isso.
+- **Anote as hipóteses descartadas** e o comando que descartou cada uma. O relatório é avaliado pela evidência, não pela correção.
+- **Nos chamados de pentest, prove antes de corrigir**: o comando do ataque e o status devolvido pela API vão no relatório, como nos ataques da aula [Ataques a JWT](../ataques-jwt/). Corrigir sem ter provado é exatamente o que a avaliação recusa.
+- **A correção age sobre a causa.** Se ela só faz o `verificar` passar, desligando uma verificação ou alargando uma tolerância, ela é um contorno, e o problema continua lá.
+
+## Resumo
+
+- `401` é “a API não aceitou a credencial”, não “o token é inválido”. A credencial pode **não ter saído**, **não ter chegado** ou **ter sido recusada**.
+- O `WWW-Authenticate` separa as etapas: sem `error=`, o token não foi reconhecido; `invalid_token`, chegou e falhou. Confira também quem respondeu.
+- Roteiro: **DevTools → `curl -v` com cookie jar → decodificar → relógio → `iss`/`aud`/chave → logs**. Cada passo elimina hipóteses.
+- Compare as datas do token com o relógio **de quem valida** (header `Date`), não com o seu.
+- A correção age na causa: relógio com NTP, configuração alinhada, chave certa. Alargar tolerâncias ou desligar verificações é contorno.
+
+## Retrospectiva do curso
+
+**O que você domina agora:**
+
+- **Básico:** separar autenticação de autorização e responder “é 401 ou 403?” com a RFC; defender o hash lento de senha; ler um `Set-Cookie` atributo por atributo; desmontar um JWT e provar que ele é legível e que a assinatura barra a adulteração.
+- **Médio:** escrever e defender, linha a linha, o middleware que valida um JWT; escolher entre HS256 e RS256/ES256 por quem precisa validar, explicar `kid`, JWKS e rotação; decidir onde guardar o token no navegador com XSS e CSRF na mesa; desenhar access token curto, refresh token rotacionado e revogação.
+- **Avançado:** executar `alg: none`, confusão HS/RS, quebra de segredo e injeção de `kid`, e separar o que a biblioteca bloqueia do que depende de você; tratar o papel no token como uma foto e fechar o IDOR conferindo o dono; explicar OAuth 2 e OpenID Connect sem confundir os dois, e saber quando trocar o login próprio por um provedor; diagnosticar um `401` com método.
+
+Em qualquer reunião sobre autenticação, você agora consegue dizer **o que** a frase significa, **qual é a troca** por trás dela e **como provar** com um comando.
+
+**Para onde ir depois:**
+
+- O [laboratório](../../projeto/): oito chamados, cinco de “não funciona” e três de pentest. É onde o roteiro desta aula vira hábito.
+- Integrar um provedor de identidade de verdade num projeto seu (Keycloak roda num contêiner), com authorization code + PKCE e a API validando pelo JWKS.
+- WebAuthn e passkeys, que este curso só mencionou: é para onde o login com senha está indo.
+
+<NaReuniao
+  frases={[
+    "Antes de trocar segredo ou tolerância: a requisição levou o token? O WWW-Authenticate tem invalid_token? Isso separa “não chegou” de “chegou e foi recusado”.",
+    "O token foi emitido 90 segundos no futuro do relógio da API, e o log diz nbf. A correção é o NTP no emissor; aumentar a tolerância alargaria a validade de todos os tokens.",
+    "Esse 401 veio com página HTML e não aparece no log da API: quem recusou foi o gateway, antes da nossa aplicação.",
+  ]}
+  mitos={[
+    { mito: "401 é sempre token inválido.", verdade: "Também pode ser relógio, cookie não enviado, iss ou aud diferente, ou a chave. O 401 diz que a credencial não foi aceita; o roteiro diz onde ela se perdeu." },
+    { mito: "Se o token decodifica certinho, o problema não é o token.", verdade: "Decodificar mostra o que o token afirma. As datas podem estar fora do relógio de quem valida, e o iss, o aud ou a chave podem não ser os que a API espera." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/avancado/diagnostico-autenticacao"
+  perguntas={[
+    {
+      enunciado: "A API do curso responde 401 com WWW-Authenticate: Bearer realm=\"api\", sem error=. Qual é a primeira hipótese a investigar?",
+      alternativas: [
+        { texto: "O token expirou e precisa ser renovado pelo refresh token antes da próxima chamada.", explicacao: "Um token expirado chegou e falhou: a API responderia com error=\"invalid_token\"." },
+        { texto: "Nenhum token Bearer chegou: confira o que a requisição levou.", correta: true, explicacao: "Sem error=, a API não reconheceu token nenhum. Header ausente, com outro nome ou outro esquema: o curl -v mostra o que saiu." },
+        { texto: "O segredo de assinatura do emissor é diferente do da API.", explicacao: "Assinatura que não confere também é token que chegou e falhou, com invalid_token." },
+        { texto: "O relógio da API está atrasado em relação ao do emissor.", explicacao: "Relógio afeta exp e nbf, verificações de um token que chegou. Seria invalid_token." },
+      ],
+    },
+    {
+      enunciado: "Decodificando o token, você vê nbf 90 segundos à frente do header Date da API, e a API usa clockTolerance de 5 s. O que fazer?",
+      alternativas: [
+        { texto: "Sincronizar com NTP o relógio da máquina do emissor.", correta: true, explicacao: "O emissor está adiantado. Com o relógio certo, o nbf deixa de cair no futuro, e a tolerância continua pequena." },
+        { texto: "Subir o clockTolerance da API para 120 s, para cobrir a diferença.", explicacao: "Esconde o sintoma e estende a validade de todos os tokens, inclusive os expirados, por 2 minutos." },
+        { texto: "Aumentar a validade do token no emissor.", explicacao: "A validade (exp − iat) não é o problema: o token ainda nem começou a valer pelo relógio da API." },
+      ],
+    },
+    {
+      enunciado: "Por que comparar as datas do token com o header Date da resposta, e não com o relógio do seu notebook?",
+      alternativas: [
+        { texto: "Porque o header Date tem precisão de milissegundos e o notebook não.", explicacao: "É o contrário: o Date tem resolução de 1 segundo. O motivo é de quem é o relógio." },
+        { texto: "Porque quem confere exp e nbf é a API, com o relógio dela.", correta: true, explicacao: "O Date da resposta é o relógio de quem valida. O seu notebook pode estar certo enquanto a API, ou o emissor, está errado." },
+        { texto: "Porque o notebook usa o fuso horário local e o token usa UTC.", explicacao: "Date.now() e as NumericDate são independentes de fuso. A diferença que importa é entre relógios de máquinas." },
+      ],
+    },
+    {
+      enunciado: "Um 401 chega com uma página HTML de erro, e o log da API não tem nenhuma linha da requisição. Onde está o problema?",
+      alternativas: [
+        { texto: "No segredo de assinatura, que a API não consegue carregar.", explicacao: "Se a API tivesse recebido a requisição, haveria uma linha no log, e a resposta seria o JSON dela." },
+        { texto: "No relógio do servidor da API, que recusou o token antes de registrar.", explicacao: "A recusa por relógio acontece dentro da API, que registraria o motivo." },
+        { texto: "Antes da API: um proxy ou gateway respondeu no lugar dela.", correta: true, explicacao: "HTML que a API não produz e nenhuma linha no log: a requisição nem chegou. Confira quem respondeu e a configuração do gateway." },
+        { texto: "No navegador, que não enviou o cookie de sessão.", explicacao: "Sem cookie, a requisição ainda chegaria à API, que registraria o 401 e responderia com o JSON dela." },
+      ],
+    },
+  ]}
+/>
