@@ -1,0 +1,6 @@
+# Correção de referência da etapa 4 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# O relatorios passa a exigir o mesmo emissor (sem barra final) que o login grava nos tokens.
+services:
+  relatorios:
+    environment:
+      JWT_EMISSOR: https://auth.interno.lab

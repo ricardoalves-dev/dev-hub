@@ -1,0 +1,11 @@
+services:
+  login:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-4-login:1.0.0
+
+  relatorios:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-4-relatorios:1.0.0
+
+  ferramentas:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-4-ferramentas:1.0.0
+    command: sleep infinity
+    init: true

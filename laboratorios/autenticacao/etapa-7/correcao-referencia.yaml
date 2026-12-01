@@ -1,0 +1,6 @@
+# Correção de referência da etapa 7 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# A lista de algoritmos aceitos volta a ter só HS256: token sem assinatura deixa de valer.
+services:
+  api:
+    environment:
+      JWT_ALGORITMOS: HS256

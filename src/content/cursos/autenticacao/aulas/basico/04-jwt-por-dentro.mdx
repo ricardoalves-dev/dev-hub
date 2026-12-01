@@ -1,0 +1,374 @@
+---
+titulo: "JWT por dentro"
+resumo: "As três partes de um JWT, base64url, o cabeçalho e as claims registradas (sub, exp, iat, nbf, iss, aud), por que decodificar não é validar e a resposta precisa para “o JWT é criptografado?”: JWS × JWE, com a jose em Node."
+duracao: "45 min"
+---
+
+import Callout from "../../../../../components/Callout.astro";
+import NaReuniao from "../../../../../components/NaReuniao.astro";
+import Quiz from "../../../../../components/Quiz.astro";
+
+## O problema: “pode pôr no token, ele é criptografado”
+
+Na discussão sobre o que vai no token, alguém sugere incluir o CPF e o salário do usuário, “para evitar uma consulta ao banco; o JWT é criptografado mesmo”. Outra pessoa cola um token no jwt.io durante a reunião e lê tudo em voz alta, sem chave nenhuma. Silêncio.
+
+O JWT é a credencial mais usada nas APIs REST, e quase todo mundo o usa como caixa-preta: chama `sign` no login, chama `verify` no middleware e nunca olha o que tem dentro. Esta aula abre a caixa. Saber o que cada parte é, o que ela garante e o que ela **não** garante é o que permite discutir validade, revogação e ataques nas próximas aulas sem dizer bobagem.
+
+## O conceito: um JSON assinado, num formato compacto
+
+**JWT** (*JSON Web Token*, RFC 7519) é um conjunto de afirmações (*claims*) em JSON, como “o sujeito é `u1`” e “vale até 19h31”, empacotado num formato compacto e protegido de um de dois jeitos:
+
+- **JWS** (*JSON Web Signature*, RFC 7515): o conteúdo vai **legível** e acompanhado de uma **assinatura**. Garante integridade e autoria: ninguém altera sem a assinatura deixar de bater. Não garante sigilo.
+- **JWE** (*JSON Web Encryption*, RFC 7516): o conteúdo vai **cifrado**. Só quem tem a chave lê.
+
+Quando alguém diz “JWT” numa API REST, em praticamente todos os casos é um **JWS** na serialização compacta: três partes separadas por ponto.
+
+```text
+BASE64URL(cabeçalho) . BASE64URL(carga) . BASE64URL(assinatura)
+```
+
+### base64url é codificação, não criptografia
+
+Cada parte é codificada em **base64url**: a base64 comum com `-` e `_` no lugar de `+` e `/` (para caber numa URL ou num header sem escapar nada) e **sem** o `=` de preenchimento no fim. Codificar é só trocar a representação; qualquer pessoa desfaz, sem chave, em uma linha de código. Por isso o jwt.io lê qualquer token.
+
+### O cabeçalho
+
+Um JSON que diz como o token foi protegido:
+
+| Campo | Significado |
+|---|---|
+| `alg` | Algoritmo da assinatura. `HS256` é HMAC com SHA-256 e um **segredo compartilhado** (quem emite e quem valida conhecem o mesmo segredo); `RS256` e `ES256` usam par de chaves, assunto do nível médio |
+| `typ` | Tipo do objeto, em geral `JWT`. Informativo |
+| `kid` | Opcional: o id da chave usada, para o validador escolher entre várias. Volta no médio, com JWKS e rotação |
+
+O `alg` vem **dentro do próprio token**, escrito por quem o montou. Confiar nele cegamente na validação é a origem de dois ataques clássicos do avançado. A regra, que você vai aplicar no médio: a API decide quais algoritmos aceita; o token não escolhe.
+
+### A carga: claims registradas
+
+A RFC 7519 registra sete nomes com significado padrão. Todos são **opcionais** na RFC; quem torna um deles obrigatório é a sua validação.
+
+| Claim | Nome | Significado |
+|---|---|---|
+| `iss` | *issuer* | Quem emitiu o token, como `https://auth.exemplo.com` |
+| `sub` | *subject* | De quem o token fala: o id do usuário, único naquele emissor |
+| `aud` | *audience* | Para quem o token foi emitido: a API (ou as APIs) que devem aceitá-lo. Pode ser um texto ou uma lista |
+| `exp` | *expiration time* | A partir de quando o token **não** deve mais ser aceito |
+| `nbf` | *not before* | Antes de quando o token ainda **não** deve ser aceito |
+| `iat` | *issued at* | Quando foi emitido |
+| `jti` | *JWT ID* | Um id único do token, útil para detectar reuso e para listas de revogação |
+
+`exp`, `nbf` e `iat` são **NumericDate**: segundos (não milissegundos) desde 1970-01-01 UTC. Um `exp` calculado com `Date.now()` sem dividir por 1000 cria um token que vale por dezenas de milhares de anos.
+
+Além das registradas, a carga leva as suas próprias claims (`nome`, `papel`). E aqui vale a regra que encerra a discussão do começo: **tudo na carga de um JWS é legível por quem tiver o token**: o próprio usuário, a extensão do navegador, o log do proxy. Nada de dado pessoal sensível, nada de segredo.
+
+### A assinatura e o que ela garante
+
+No HS256, a assinatura é o HMAC-SHA256 do texto `cabeçalho_base64url.carga_base64url`, calculado com o segredo. Quem valida recalcula com o mesmo segredo e compara. Se um único caractere do cabeçalho ou da carga mudou, o resultado não bate.
+
+Isso traz uma consequência que o nível médio explora: o token se valida **sozinho**, sem consultar banco (é por isso que se diz que JWT é *stateless*). E, pela mesma razão, um token assinado continua válido até o `exp`, mesmo depois de um logout, a menos que a API mantenha alguma lista de revogação.
+
+### Decodificar não é validar
+
+Ler a carga (o que o jwt.io e o `decodeJwt` da `jose` fazem) não prova nada: qualquer um monta um JSON e o codifica em base64url. **Validar** é conferir a assinatura com a chave certa e um algoritmo permitido, e depois `exp`, `nbf`, `iss` e `aud`. Um middleware que lê `papel` de um token só decodificado aceita qualquer token forjado. A validação completa é a primeira aula do médio.
+
+## A analogia: o cartão-postal com lacre
+
+Um JWS é um cartão-postal com um lacre de cera do remetente. Qualquer carteiro lê o que está escrito (base64url não esconde nada), mas ninguém consegue mudar o texto sem quebrar o lacre, e só o remetente tem o sinete que faz aquele desenho (a chave). O destinatário confere o lacre antes de acreditar no cartão.
+
+Um JWE é uma carta num envelope opaco: o carteiro nem sabe o que está escrito. São objetos diferentes, para necessidades diferentes, e chamar o cartão-postal de “carta sigilosa” é o erro da reunião.
+
+## O diagrama: as três partes
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 . eyJub21lIjoiYW5hIiwicGFwZWwiOi... . MsUEvlKBMha295Yo3mhsBQYnKmmd...
+└───────────────┬──────────────────┘   └───────────────┬────────────────┘   └───────────────┬──────────────┘
+        base64url, sem chave                    base64url, sem chave                bytes da assinatura
+                │                                       │                                   │
+                ▼                                       ▼                                   │
+ {"alg":"HS256","typ":"JWT"}             {"sub":"u1","iss":"...","aud":"...",               │
+                                          "exp":1795980680, "papel":"leitor"}               │
+                │                                       │                                   │
+                └─────────── HMAC-SHA256(segredo, "cabeçalho.carga") ─────── tem de dar ────┘
+```
+
+As duas primeiras partes qualquer um lê. A terceira só quem tem o segredo consegue **produzir**, e é ela que a API confere.
+
+## Na prática: emitir, abrir e adulterar um token
+
+Instale a `jose` numa versão fixa (a mesma que o laboratório usa):
+
+```bash
+npm install --save-exact jose@6.2.18
+```
+
+A pasta de estudo continua com `"type": "module"` no `package.json`, como na ambientação.
+
+### 1. Emitir
+
+O segredo do HS256 vem do ambiente, nunca do código: quem tiver o segredo emite tokens válidos para qualquer usuário. Gere um aleatório de 256 bits para o estudo:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+export JWT_SEGREDO='<o valor gerado>'        # no PowerShell: $env:JWT_SEGREDO = '<o valor gerado>'
+```
+
+`emitir.ts`:
+
+```ts
+import { SignJWT } from "jose";
+
+// O segredo vem do ambiente, nunca do código nem do Git.
+const segredo = process.env.JWT_SEGREDO;
+if (!segredo || Buffer.byteLength(segredo) < 32) {
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes aleatórios.");
+  process.exit(1);
+}
+
+const token = await new SignJWT({ nome: "ana", papel: "leitor" })
+  .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+  .setSubject("u1")
+  .setIssuer("https://auth.exemplo.com")
+  .setAudience("app-web")
+  .setIssuedAt()
+  .setNotBefore("0s")
+  .setExpirationTime("15m")
+  .sign(new TextEncoder().encode(segredo));
+
+console.log(token);
+```
+
+```bash
+node emitir.ts
+```
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub21lIjoiYW5hIiwicGFwZWwiOiJsZWl0b3IiLCJzdWIiOiJ1MSIsImlzcyI6Imh0dHBzOi8vYXV0aC5leGVtcGxvLmNvbSIsImF1ZCI6ImFwcC13ZWIiLCJpYXQiOjE3OTU5Nzk3ODAsIm5iZiI6MTc5NTk3OTc4MCwiZXhwIjoxNzk1OTgwNjgwfQ.MsUEvlKBMha295Yo3mhsBQYnKmmdspFuwy2aZhHSSM4
+```
+
+O seu token vai ser outro: as datas e o segredo mudam. Sem o `JWT_SEGREDO`, o script para com a mensagem de erro e código de saída 1, que é o comportamento certo para uma API: subir sem segredo, ou com um segredo padrão, é pior do que não subir.
+
+### 2. Abrir, sem segredo nenhum
+
+`decodificar.ts` não usa a `jose` nem o segredo, só `Buffer`:
+
+```ts
+// Lê um JWT sem segredo nenhum: decodificar não é validar.
+const token = process.argv[2];
+if (!token) {
+  console.error("uso: node decodificar.ts <token>");
+  process.exit(1);
+}
+
+const partes = token.split(".");
+console.log("partes:", partes.length);
+
+const [cabecalho, carga, assinatura] = partes;
+const ler = (parte: string) => JSON.parse(Buffer.from(parte, "base64url").toString("utf8"));
+
+console.log("cabeçalho:", ler(cabecalho));
+const claims = ler(carga);
+console.log("carga:", claims);
+console.log("assinatura:", Buffer.from(assinatura, "base64url").length, "bytes");
+
+for (const nome of ["iat", "nbf", "exp"]) {
+  if (typeof claims[nome] === "number") {
+    console.log(`${nome} = ${claims[nome]} → ${new Date(claims[nome] * 1000).toISOString()}`);
+  }
+}
+```
+
+```bash
+node decodificar.ts "$(node emitir.ts)"
+```
+
+Com o token acima:
+
+```text
+partes: 3
+cabeçalho: { alg: 'HS256', typ: 'JWT' }
+carga: {
+  nome: 'ana',
+  papel: 'leitor',
+  sub: 'u1',
+  iss: 'https://auth.exemplo.com',
+  aud: 'app-web',
+  iat: 1795979780,
+  nbf: 1795979780,
+  exp: 1795980680
+}
+assinatura: 32 bytes
+iat = 1795979780 → 2026-11-29T19:16:20.000Z
+nbf = 1795979780 → 2026-11-29T19:16:20.000Z
+exp = 1795980680 → 2026-11-29T19:31:20.000Z
+```
+
+Tudo legível. Os 32 bytes da assinatura são os 256 bits do HMAC-SHA256. E `exp − iat = 900` segundos: os 15 minutos pedidos no `setExpirationTime("15m")`. Converter `exp` para data é o primeiro passo de qualquer diagnóstico de “o usuário é deslogado sozinho”.
+
+<Callout tipo="atencao">
+O atalho `cut -d. -f2 | base64 -d` no terminal às vezes funciona e às vezes não. Com este token, o `base64` do GNU coreutils imprime o JSON e reclama no fim com `base64: invalid input`, porque o base64url não tem o `=` de preenchimento; quando a parte contém `-` ou `_`, ele para no meio. Use o `Buffer.from(parte, "base64url")` do Node, que entende o formato. No laboratório, o serviço `ferramentas` tem o `node`.
+</Callout>
+
+### 3. Adulterar, e ver a assinatura recusar
+
+E se o usuário editar o próprio token e trocar `leitor` por `admin`? `adulterar.ts` faz isso e valida os dois tokens com a `jose`:
+
+```ts
+import { jwtVerify } from "jose";
+
+const token = process.argv[2];
+const segredo = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
+if (!token) {
+  console.error("uso: node adulterar.ts <token>");
+  process.exit(1);
+}
+
+// Troca "leitor" por "admin" na carga e remonta o token com a assinatura original.
+const [cabecalho, carga, assinatura] = token.split(".");
+const claims = JSON.parse(Buffer.from(carga, "base64url").toString("utf8"));
+claims.papel = "admin";
+const cargaNova = Buffer.from(JSON.stringify(claims)).toString("base64url");
+const adulterado = `${cabecalho}.${cargaNova}.${assinatura}`;
+
+const opcoes = { algorithms: ["HS256"], issuer: "https://auth.exemplo.com", audience: "app-web" };
+
+for (const [rotulo, candidato] of [["original", token], ["adulterado", adulterado]]) {
+  try {
+    const { payload } = await jwtVerify(candidato, segredo, opcoes);
+    console.log(`${rotulo}: válido, papel = ${payload.papel}`);
+  } catch (erro) {
+    const { code, message } = erro as { code: string; message: string };
+    console.log(`${rotulo}: recusado (${code}: ${message})`);
+  }
+}
+```
+
+```bash
+node adulterar.ts "<o token emitido>"
+```
+
+```text
+original: válido, papel = leitor
+adulterado: recusado (ERR_JWS_SIGNATURE_VERIFICATION_FAILED: signature verification failed)
+```
+
+Ler e editar a carga é trivial; produzir uma assinatura que bata exige o segredo. É isso que o JWS garante, e é só isso. O `algorithms: ["HS256"]` já é a regra de fixar o algoritmo; o médio explica cada opção do `jwtVerify`.
+
+### 4. O que seria um JWT cifrado: JWE
+
+Para comparar, `jwe.ts` monta um JWE com a mesma `jose`:
+
+```ts
+import { EncryptJWT, jwtDecrypt } from "jose";
+import { randomBytes } from "node:crypto";
+
+// JWE: a carga vai cifrada (A256GCM). Aqui com uma chave simétrica de 256 bits gerada na hora.
+const chave = randomBytes(32);
+
+const jwe = await new EncryptJWT({ nome: "ana", papel: "leitor" })
+  .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+  .setSubject("u1")
+  .setExpirationTime("15m")
+  .encrypt(chave);
+
+const partes = jwe.split(".");
+console.log(jwe);
+console.log("partes:", partes.length);
+console.log("cabeçalho:", Buffer.from(partes[0], "base64url").toString("utf8"));
+console.log("quarta parte decodificada:", Buffer.from(partes[3], "base64url").subarray(0, 16));
+
+const { payload } = await jwtDecrypt(jwe, chave);
+console.log("com a chave:", payload);
+```
+
+```bash
+node jwe.ts
+```
+
+```text
+eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..yu2g1uULFqmH9g33.X8EQvOM11eL9KeL46_X6TGZA3gxP1BlYsDr9mD0FTFkpLiv-Tra4ptXcnHF1lj-eBnSXrQsiJahcQ6E.wZROXEPYC9GnEVTMnFhR2g
+partes: 5
+cabeçalho: {"alg":"dir","enc":"A256GCM"}
+quarta parte decodificada: <Buffer 5f c1 10 bc e3 35 d5 e2 fd 29 e2 f8 eb f5 fa 4c>
+com a chave: { nome: 'ana', papel: 'leitor', sub: 'u1', exp: 1795980699 }
+```
+
+**Cinco** partes, não três: cabeçalho, chave cifrada (vazia aqui, porque `alg: "dir"` usa a chave diretamente; daí os dois pontos seguidos), vetor de inicialização, texto cifrado e *tag* de autenticação. O cabeçalho continua legível; a carga, não: decodificar o base64url da quarta parte dá bytes sem sentido. Só com a chave aparece o JSON.
+
+Contar os pontos responde à pergunta da reunião em um segundo: três partes, é JWS, legível por qualquer um; cinco, é JWE. APIs com login próprio quase nunca usam JWE, e não precisam, desde que não ponham na carga o que não pode ser lido.
+
+## Resumo
+
+- JWT é um conjunto de claims em JSON, protegido por **JWS** (assinado, legível) ou **JWE** (cifrado). O “JWT” das APIs é quase sempre JWS compacto: `cabeçalho.carga.assinatura`.
+- **base64url** é codificação: qualquer um decodifica, sem chave. Não ponha dado sensível nem segredo na carga.
+- O cabeçalho traz `alg` (e às vezes `kid`), escrito por quem montou o token: a API decide os algoritmos aceitos.
+- Claims registradas: `iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`. As datas são NumericDate, em **segundos**.
+- A assinatura garante que ninguém alterou o token sem o segredo. Decodificar não é validar.
+- Contando as partes: três é JWS, cinco é JWE.
+
+## Retrospectiva do nível básico
+
+**O que você domina agora:**
+
+- Explicar por que cada requisição precisa trazer uma credencial e separar os dois eixos: onde mora o estado (sessão × token) e como a credencial viaja (cookie × header).
+- Responder “é 401 ou 403?” com a RFC na mão, incluindo o `WWW-Authenticate` obrigatório e o `404` para esconder recursos.
+- Defender como a senha é guardada (hash lento com salt, parâmetros do OWASP, comparação em tempo constante) e por que criptografia reversível é o erro.
+- Ler um `Set-Cookie` atributo por atributo, prever para onde o cookie volta e testar com o cookie jar do `curl`.
+- Desmontar um JWT, converter as datas, provar que a carga é legível e que a assinatura barra a adulteração.
+
+**O que o nível médio vai melhorar:**
+
+- Hoje você viu o `jwtVerify` recusar uma assinatura. No médio, você escreve o **middleware completo** em TypeScript: algoritmo fixo, `exp` e `nbf` com tolerância de relógio pequena, `iss` e `aud`.
+- Hoje o segredo é uma variável de ambiente. No médio, você compara **HS256 com RS256/ES256**, entende `kid`, JWKS e rotação de chaves.
+- Hoje você sabe o que cada atributo do cookie faz. No médio, você decide **onde guardar o token no navegador** e por que “cookie é o indicado” é meia verdade.
+- Hoje o token vale até o `exp`. No médio, você vê **refresh token, logout e revogação**.
+
+<NaReuniao
+  frases={[
+    "Esse JWT não é criptografado, é assinado: qualquer um que pegue o token lê a carga. Por isso CPF e salário não vão nele.",
+    "O token tem três partes, então é JWS. Se a gente precisasse esconder a carga, seria JWE, com cinco partes, mas o mais simples é não colocar dado sensível.",
+    "Antes de culpar o front pelo logout, vamos converter o iat e o exp do token em datas: a diferença entre os dois é a validade que o emissor está usando.",
+  ]}
+  mitos={[
+    { mito: "JWT é criptografado.", verdade: "O JWT comum é um JWS: só assinado, com cabeçalho e carga em base64url, legíveis por qualquer um. Cifrar é o JWE, que é outro formato, com cinco partes." },
+    { mito: "Se o token decodifica e tem o papel admin, o usuário é admin.", verdade: "Decodificar qualquer um faz. Só depois de validar assinatura, algoritmo, exp, iss e aud a carga merece confiança." },
+  ]}
+/>
+
+<Quiz
+  id="autenticacao/basico/jwt-por-dentro"
+  perguntas={[
+    {
+      enunciado: "Um colega propõe pôr o CPF do usuário na carga do JWT “porque o token é criptografado”. O que está errado?",
+      alternativas: [
+        { texto: "Nada, desde que o token use HS256, que cifra a carga com o segredo de assinatura.", explicacao: "HS256 é um HMAC: produz uma assinatura. A carga continua em base64url, legível." },
+        { texto: "Só o tamanho: CPF deixa o token grande demais para o header.", explicacao: "Onze dígitos não pesam. O problema é que qualquer um lê." },
+        { texto: "A carga de um JWS é só base64url: qualquer um com o token a lê.", correta: true, explicacao: "O JWT comum é um JWS. A assinatura impede alteração, não leitura. Dado sensível não vai na carga, ou se usaria JWE." },
+      ],
+    },
+    {
+      enunciado: "O que garante a assinatura de um JWS?",
+      alternativas: [
+        { texto: "Que o conteúdo não foi alterado e foi produzido por quem tem a chave.", correta: true, explicacao: "Integridade e autoria. Sem a chave, não se produz uma assinatura que bata com o cabeçalho e a carga alterados." },
+        { texto: "Que só o destinatário que tem a chave consegue ler o conteúdo da carga.", explicacao: "Isso seria sigilo, papel do JWE. Num JWS a carga é legível." },
+        { texto: "Que o token ainda está dentro da validade e não foi revogado.", explicacao: "Validade é a claim exp, conferida à parte. Um token expirado continua com assinatura correta." },
+      ],
+    },
+    {
+      enunciado: "Um token tem exp = 1795980680. Como se interpreta esse número?",
+      alternativas: [
+        { texto: "Milissegundos desde 1970-01-01 UTC, no mesmo formato que o Date.now() do JavaScript devolve.", explicacao: "NumericDate é em segundos. Comparar com Date.now() sem dividir por 1000 é um erro clássico." },
+        { texto: "Segundos de validade a partir do iat.", explicacao: "exp é um instante absoluto, não uma duração. A duração é exp − iat." },
+        { texto: "Um contador interno do emissor, sem relação com o relógio.", explicacao: "É uma data: o instante a partir do qual o token não deve mais ser aceito." },
+        { texto: "Segundos desde 1970-01-01 UTC: o instante em que o token deixa de valer.", correta: true, explicacao: "É uma NumericDate. new Date(exp * 1000) mostra a data; aqui, 29/11/2026 às 19:31:20 UTC." },
+      ],
+    },
+    {
+      enunciado: "Você recebe um token com cinco partes separadas por ponto. O que ele é?",
+      alternativas: [
+        { texto: "Um JWS com duas assinaturas, de duas chaves.", explicacao: "A serialização compacta do JWS tem sempre três partes, com uma assinatura." },
+        { texto: "Um JWE: a carga está cifrada e só quem tem a chave a lê.", correta: true, explicacao: "Cabeçalho, chave cifrada, vetor de inicialização, texto cifrado e tag. O cabeçalho continua legível; a carga, não." },
+        { texto: "Um token corrompido, porque JWT tem sempre três partes.", explicacao: "JWT pode ser JWS (três partes) ou JWE (cinco). Cinco partes é o formato compacto do JWE." },
+      ],
+    },
+  ]}
+/>

@@ -1,0 +1,11 @@
+services:
+  login:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-5-login:1.0.0
+
+  relatorios:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-5-relatorios:1.0.0
+
+  ferramentas:
+    image: ghcr.io/ricardoalves-dev/dev-hub-lab-autenticacao-etapa-5-ferramentas:1.0.0
+    command: sleep infinity
+    init: true

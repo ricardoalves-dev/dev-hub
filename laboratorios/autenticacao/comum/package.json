@@ -1,0 +1,14 @@
+{
+  "name": "dev-hub-lab-autenticacao-servidor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Servidor comum dos cenários do laboratório de Autenticação",
+  "type": "module",
+  "main": "servidor.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "jose": "6.2.18"
+  }
+}

@@ -1,22 +1,22 @@
 name: Laboratórios
 
-# Testa cada etapa do laboratório de Redes (laboratorios/testar-etapa.sh) e, só em push na
-# main, publica as imagens no GHCR para linux/amd64 e linux/arm64, pulando as tags que já existem
-# (para republicar uma imagem, suba o VERSION dela). As etapas e os serviços são
-# descobertos pelas pastas laboratorios/redes/etapa-*/<servico>/Dockerfile: uma etapa nova não
-# exige mudar este arquivo.
+# Testa cada etapa de cada laboratório de diagnóstico (laboratorios/testar-etapa.sh) e, só em
+# push na main, publica as imagens no GHCR para linux/amd64 e linux/arm64, pulando as tags que
+# já existem (para republicar uma imagem, suba o VERSION dela). Os cursos, as etapas e os
+# serviços são descobertos pelas pastas laboratorios/<curso>/etapa-*/<servico>/Dockerfile: uma
+# etapa ou um curso novo não exige mudar este arquivo.
 
 on:
   push:
     branches: [main]
     paths:
       - "laboratorios/**"
-      - "projetos/redes/cenarios/**"
+      - "projetos/*/cenarios/**"
       - ".github/workflows/laboratorios.yml"
   pull_request:
     paths:
       - "laboratorios/**"
-      - "projetos/redes/cenarios/**"
+      - "projetos/*/cenarios/**"
       - ".github/workflows/laboratorios.yml"
   workflow_dispatch:
 
@@ -38,15 +38,16 @@ jobs:
           shopt -s nullglob
           etapas=()
           imagens=()
-          for pasta in laboratorios/redes/etapa-*/; do
+          for pasta in laboratorios/*/etapa-*/; do
             pasta="${pasta%/}"
             n="${pasta##*/etapa-}"
+            curso="$(basename "$(dirname "$pasta")")"
             [[ "$n" =~ ^[0-9]+$ ]] || continue
-            etapas+=("\"$n\"")
+            etapas+=("{\"curso\":\"$curso\",\"etapa\":\"$n\"}")
             for dockerfile in "$pasta"/*/Dockerfile; do
               servico="$(basename "$(dirname "$dockerfile")")"
               versao="$(tr -d '[:space:]' < "$(dirname "$dockerfile")/VERSION")"
-              imagens+=("{\"etapa\":\"$n\",\"servico\":\"$servico\",\"versao\":\"$versao\"}")
+              imagens+=("{\"curso\":\"$curso\",\"etapa\":\"$n\",\"servico\":\"$servico\",\"versao\":\"$versao\"}")
             done
           done
           # Listas JSON (vazias = "[]", o que pula os jobs com matrix).
@@ -65,11 +66,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        etapa: ${{ fromJSON(needs.descobrir.outputs.etapas) }}
-    name: testar etapa ${{ matrix.etapa }}
+        include: ${{ fromJSON(needs.descobrir.outputs.etapas) }}
+    name: testar ${{ matrix.curso }} / etapa ${{ matrix.etapa }}
     steps:
       - uses: actions/checkout@v7
-      - run: bash laboratorios/testar-etapa.sh redes ${{ matrix.etapa }}
+      - run: bash laboratorios/testar-etapa.sh ${{ matrix.curso }} ${{ matrix.etapa }}
 
   publicar:
     needs: [descobrir, testar]
@@ -82,7 +83,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.descobrir.outputs.imagens) }}
-    name: publicar etapa ${{ matrix.etapa }} / ${{ matrix.servico }}
+    name: publicar ${{ matrix.curso }} / etapa ${{ matrix.etapa }} / ${{ matrix.servico }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
@@ -95,7 +96,7 @@ jobs:
       - name: Verificar se a tag já foi publicada
         id: existente
         env:
-          IMAGEM: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-${{ matrix.etapa }}-${{ matrix.servico }}:${{ matrix.versao }}
+          IMAGEM: ghcr.io/ricardoalves-dev/dev-hub-lab-${{ matrix.curso }}-etapa-${{ matrix.etapa }}-${{ matrix.servico }}:${{ matrix.versao }}
         run: |
           if docker buildx imagetools inspect "$IMAGEM" > /dev/null 2>&1; then
             echo "A tag $IMAGEM já existe no GHCR; pulando a publicação (para republicar, suba o VERSION)."
@@ -107,8 +108,8 @@ jobs:
       - uses: docker/build-push-action@v7
         if: steps.existente.outputs.existe != 'true'
         with:
-          context: laboratorios/redes
-          file: laboratorios/redes/etapa-${{ matrix.etapa }}/${{ matrix.servico }}/Dockerfile
+          context: laboratorios/${{ matrix.curso }}
+          file: laboratorios/${{ matrix.curso }}/etapa-${{ matrix.etapa }}/${{ matrix.servico }}/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/ricardoalves-dev/dev-hub-lab-redes-etapa-${{ matrix.etapa }}-${{ matrix.servico }}:${{ matrix.versao }}
+          tags: ghcr.io/ricardoalves-dev/dev-hub-lab-${{ matrix.curso }}-etapa-${{ matrix.etapa }}-${{ matrix.servico }}:${{ matrix.versao }}

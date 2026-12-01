@@ -1,0 +1,6 @@
+# Correção de referência da etapa 5 (fora do zip; usada por laboratorios/testar-etapa.sh).
+# O relatorios passa a buscar as chaves públicas no JWKS publicado pelo login.
+services:
+  relatorios:
+    environment:
+      JWT_CHAVES: http://login:8080/.well-known/jwks.json
