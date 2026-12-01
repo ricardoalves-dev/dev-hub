@@ -111,7 +111,7 @@ export type Resultado =
 // O segredo vem do ambiente. Sem ele (ou curto demais), a API nem sobe.
 const segredoTexto = process.env.JWT_SEGREDO ?? "";
 if (Buffer.byteLength(segredoTexto) < 32) {
-  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes aleatórios.");
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).");
   process.exit(1);
 }
 const SEGREDO = new TextEncoder().encode(segredoTexto);
@@ -139,11 +139,12 @@ export async function validarRequisicao(req: IncomingMessage): Promise<Resultado
 
   try {
     const { payload } = await jwtVerify(token, SEGREDO, OPCOES);
-    // A assinatura prova quem emitiu; o formato das claims próprias ainda é conferido.
-    if (typeof payload.papel !== "string") {
-      return { ok: false, desafio: `${DESAFIO}, error="invalid_token"`, motivo: "sem a claim papel" };
+    // A assinatura prova quem emitiu; o tipo das claims ainda é conferido aqui.
+    // (requiredClaims só garante que o sub existe, não que é texto.)
+    if (typeof payload.sub !== "string" || typeof payload.papel !== "string") {
+      return { ok: false, desafio: `${DESAFIO}, error="invalid_token"`, motivo: "sub ou papel com tipo inesperado" };
     }
-    return { ok: true, usuario: { id: payload.sub!, papel: payload.papel } };
+    return { ok: true, usuario: { id: payload.sub, papel: payload.papel } };
   } catch (erro) {
     // O motivo detalhado vai para o log; o cliente recebe só invalid_token.
     const { code, message } = erro as { code?: string; message: string };
@@ -155,7 +156,7 @@ export async function validarRequisicao(req: IncomingMessage): Promise<Resultado
 Três detalhes de precisão:
 
 - O `SEGREDO` é criado **uma vez**, ao carregar o módulo, e não a cada requisição. O processo também se recusa a subir sem ele: uma API que sobe com segredo vazio ou padrão aceita tokens que qualquer um assina.
-- O `payload.sub!` é seguro porque `requiredClaims` exige o `sub`, e a `jose` confere que ele é texto.
+- O `requiredClaims` só garante que o `sub` **existe**; a `jose` não confere o tipo dele na validação (um token assinado com `"sub": 123` passa no `jwtVerify`, com `typeof sub === "number"`). O tipo das claims que você usa, confira você: daí o `typeof payload.sub !== "string"` antes de montar o usuário.
 - O `catch` não distingue os erros para o cliente, mas guarda o `code` para o log. Os códigos da `jose` são estáveis e dizem exatamente qual verificação falhou.
 
 `servidor.ts`:
@@ -201,7 +202,7 @@ servidor.listen(3000, "127.0.0.1", () => console.log("API em http://127.0.0.1:30
 Com o `JWT_SEGREDO` definido, rode `node servidor.ts`. Sem ele (ou com `JWT_SEGREDO=curto`), o processo para:
 
 ```text
-Defina JWT_SEGREDO com pelo menos 32 bytes aleatórios.
+Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).
 ```
 
 ### Um token para cada verificação
@@ -217,12 +218,13 @@ const segredo = new TextEncoder().encode(process.env.JWT_SEGREDO ?? "");
 const outroSegredo = randomBytes(32);
 const agora = Math.floor(Date.now() / 1000);
 
-type Caso = { papel?: string; aud?: string; iss?: string; exp?: number | null; nbf?: number; alg?: string; chave?: Uint8Array };
+type Caso = { papel?: string; subNumerico?: boolean; aud?: string; iss?: string; exp?: number | null; nbf?: number; alg?: string; chave?: Uint8Array };
 
 async function emitir(caso: Caso): Promise<string> {
-  const jwt = new SignJWT({ papel: caso.papel ?? "leitor" })
+  // O setSubject só aceita texto; um sub numérico só entra pela carga.
+  const carga: Record<string, unknown> = caso.subNumerico ? { papel: caso.papel ?? "leitor", sub: 123 } : { papel: caso.papel ?? "leitor", sub: "u1" };
+  const jwt = new SignJWT(carga)
     .setProtectedHeader({ alg: caso.alg ?? "HS256", typ: "JWT" })
-    .setSubject("u1")
     .setIssuer(caso.iss ?? "https://auth.exemplo.com")
     .setAudience(caso.aud ?? "api-pedidos")
     .setIssuedAt();
@@ -250,6 +252,7 @@ const casos: Record<string, string> = {
   "outro-segredo": await emitir({ chave: outroSegredo }),
   "hs512": await emitir({ alg: "HS512" }),
   "adulterado": adulterar(valido),
+  "sub-numerico": await emitir({ subNumerico: true }),
 };
 
 for (const [nome, token] of Object.entries(casos)) console.log(nome, token);
@@ -288,11 +291,12 @@ outro-iss      401 Bearer realm="api", error="invalid_token"
 outro-segredo  401 Bearer realm="api", error="invalid_token"
 hs512          401 Bearer realm="api", error="invalid_token"
 adulterado     401 Bearer realm="api", error="invalid_token"
+sub-numerico   401 Bearer realm="api", error="invalid_token"
 valido (admin) 403
 admin (admin)  200
 ```
 
-Do lado de fora, oito tokens diferentes dão a mesma resposta. O log do servidor, no mesmo teste, diz qual verificação recusou cada um:
+Do lado de fora, nove tokens diferentes dão a mesma resposta. O log do servidor, no mesmo teste, diz qual verificação recusou cada um:
 
 ```text
 API em http://127.0.0.1:3000
@@ -305,6 +309,7 @@ API em http://127.0.0.1:3000
 401 GET /api/pedidos: ERR_JWS_SIGNATURE_VERIFICATION_FAILED: signature verification failed
 401 GET /api/pedidos: ERR_JOSE_ALG_NOT_ALLOWED: "alg" (Algorithm) Header Parameter value not allowed
 401 GET /api/pedidos: ERR_JWS_SIGNATURE_VERIFICATION_FAILED: signature verification failed
+401 GET /api/pedidos: sub ou papel com tipo inesperado
 403 GET /api/admin/relatorio: u1 tem papel leitor
 ```
 
@@ -313,6 +318,7 @@ Leia linha a linha:
 - **`hs512`** foi assinado com o segredo **certo**, só que com outro algoritmo. A assinatura bateria; quem recusou foi a lista `algorithms`. É essa lista que fecha os ataques de troca de algoritmo do nível avançado.
 - **`outra-aud`** tem assinatura válida e está dentro da validade: é um token legítimo, emitido para **outra** API que usa o mesmo emissor. Sem `audience`, ele entraria aqui. Num ambiente com vários serviços, é o `aud` que impede um token de um serviço de abrir outro.
 - **`sem-exp`** só foi recusado por causa do `requiredClaims`.
+- **`sub-numerico`** tem assinatura certa e todas as claims exigidas, e o `jwtVerify` o aceitou. Quem recusou foi a checagem de tipo do `validar-jwt.ts`: a `jose` confere a presença do `sub`, não que ele é texto.
 - **`valido (admin)`** é o único `403`: o token passou em tudo, e o que faltou foi o papel.
 
 <Callout tipo="dica">

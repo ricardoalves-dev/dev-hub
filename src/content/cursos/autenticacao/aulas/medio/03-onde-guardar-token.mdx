@@ -37,7 +37,7 @@ A pergunta para cada lugar onde se guarda o token é: o XSS consegue **levar** o
 |---|---|---|---|
 | **XSS: levar o token embora** | Difícil, mas possível interceptando o `fetch` | **Trivial**: `localStorage.getItem` | Não: o JavaScript não lê |
 | **XSS: usar a credencial na página** | Sim | Sim | Sim |
-| **Depois que a aba fecha** | Nada fica | O token roubado vale até o `exp`, em qualquer lugar | O atacante não tem o que usar |
+| **Depois que a aba fecha** | Nada fica no navegador; um token capturado vale até o `exp` | O token roubado vale até o `exp`, em qualquer lugar | O atacante não tem o que usar |
 | **CSRF** | Não sofre: header escrito pelo front | Não sofre: header escrito pelo front | **Sofre**: precisa de `SameSite` + token anti-CSRF ou conferência do `Origin` |
 | **O que o front precisa fazer** | Pôr o `Authorization` em toda chamada; renovar o token a cada recarga | Pôr o `Authorization` em toda chamada | Mandar o header anti-CSRF; `credentials: "include"` se a API estiver em outra origem |
 | **O que a API precisa fazer** | Aceitar `Bearer` | Aceitar `Bearer` | Ler o cookie, defender CSRF, e, em outra origem, CORS com credenciais |

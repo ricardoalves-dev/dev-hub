@@ -467,7 +467,7 @@ Os números (10 minutos e 30 segundos) são os padrões da `jose`. Outras biblio
       ],
     },
     {
-      enunciado: "A chave-1 vazou e foi removida do JWKS agora. Uma API com createRemoteJWKSet (padrões da jose) validou um token da chave-1 há 2 minutos. O que acontece com o próximo token da chave-1?",
+      enunciado: "A chave-1 vazou e foi removida do JWKS agora. Uma API com createRemoteJWKSet (padrões da jose) tem a chave-1 em cache, e a última busca dela ao JWKS foi há 2 minutos. O que acontece com o próximo token da chave-1?",
       alternativas: [
         { texto: "É aceito até o cache vencer, cerca de 8 minutos depois.", correta: true, explicacao: "O cache dura 10 minutos desde a última busca. Para fechar a janela na hora, os validadores precisam recarregar o JWKS (reload) ou reiniciar." },
         { texto: "É recusado na hora, porque a jose consulta o JWKS a cada validação para garantir que a chave ainda existe.", explicacao: "A jose guarda o JWKS em cache justamente para não buscar a cada validação." },

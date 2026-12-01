@@ -114,7 +114,7 @@ import type { JWTPayload } from "jose";
 
 const segredoTexto = process.env.JWT_SEGREDO ?? "";
 if (Buffer.byteLength(segredoTexto) < 32) {
-  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes aleatórios.");
+  console.error("Defina JWT_SEGREDO com pelo menos 32 bytes (gere com randomBytes).");
   process.exit(1);
 }
 const SEGREDO = new TextEncoder().encode(segredoTexto);
